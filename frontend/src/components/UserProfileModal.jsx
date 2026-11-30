@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { getTranslation } from '../i18n/translations';
 import { API_BASE } from '../api/config';
+import { compressImageToDataUrl } from '../utils/imageCompress';
 
 export default function UserProfileModal({ isOpen, user, onClose, onUpdateSuccess, onLogout, idioma, onLanguageChange }) {
   const [nombre, setNombre] = useState(user?.nombre_completo || '');
@@ -9,24 +10,34 @@ export default function UserProfileModal({ isOpen, user, onClose, onUpdateSucces
   const [avatarUrl, setAvatarUrl] = useState(user?.avatar_url || '');
   const [selectedIdioma, setSelectedIdioma] = useState(user?.idioma_preferido || idioma || 'es');
   const [loading, setLoading] = useState(false);
+  const [compressingPhoto, setCompressingPhoto] = useState(false);
+
+  useEffect(() => {
+    if (isOpen && user) {
+      setNombre(user.nombre_completo || '');
+      setPassword('');
+      setShowPassword(false);
+      setAvatarUrl(user.avatar_url || '');
+      setSelectedIdioma(user.idioma_preferido || idioma || 'es');
+    }
+  }, [isOpen, user?.user_id, user?.nombre_completo, user?.avatar_url, user?.idioma_preferido]);
 
   const t = (key) => getTranslation(selectedIdioma || idioma, key);
 
   if (!isOpen || !user) return null;
 
-  // Convert file to base64
-  const handleFileChange = (e) => {
-    const file = e.target.files[0];
-    if (file) {
-      if (file.size > 2 * 1024 * 1024) {
-        alert("The image is too large. The limit is 2MB.");
-        return;
-      }
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setAvatarUrl(reader.result);
-      };
-      reader.readAsDataURL(file);
+  // Automatically resize/compress photos (including large smartphone gallery images)
+  const handleFileChange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setCompressingPhoto(true);
+    try {
+      const compressed = await compressImageToDataUrl(file, { maxDimension: 512, quality: 0.82 });
+      setAvatarUrl(compressed);
+    } catch (err) {
+      alert(err?.message || 'No se pudo procesar la foto seleccionada.');
+    } finally {
+      setCompressingPhoto(false);
     }
   };
 
@@ -56,6 +67,8 @@ export default function UserProfileModal({ isOpen, user, onClose, onUpdateSucces
 
       if (res.ok) {
         const updatedUser = await res.json();
+        setPassword('');
+        setShowPassword(false);
         if (onLanguageChange) {
           onLanguageChange(selectedIdioma);
         }
@@ -76,7 +89,7 @@ export default function UserProfileModal({ isOpen, user, onClose, onUpdateSucces
 
   return (
     <div className="modal-overlay" onClick={onClose} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-      <div className="modal-content glass-panel" onClick={e => e.stopPropagation()} style={{ position: 'relative', padding: '2rem', maxWidth: '420px', width: '90%', borderRadius: '12px' }}>
+      <div className="modal-content glass-panel" onClick={e => e.stopPropagation()} style={{ position: 'relative', padding: '2rem', maxWidth: '420px', width: '90%', maxHeight: '90vh', overflowY: 'auto', borderRadius: '12px' }}>
         <button 
           onClick={onClose}
           aria-label="Close"
@@ -156,6 +169,8 @@ export default function UserProfileModal({ isOpen, user, onClose, onUpdateSucces
             <div style={{ position: 'relative', display: 'flex', alignItems: 'center', width: '100%' }}>
               <input 
                 type={showPassword ? "text" : "password"} 
+                name="corpocmente_new_password"
+                autoComplete="new-password"
                 value={password} 
                 onChange={e => setPassword(e.target.value)}
                 placeholder={t('passwordPlaceholder')}
@@ -198,8 +213,8 @@ export default function UserProfileModal({ isOpen, user, onClose, onUpdateSucces
             </div>
           </div>
 
-          <button type="submit" disabled={loading} className="btn-primary" style={{ padding: '0.75rem', marginTop: '0.5rem', minHeight: '44px' }}>
-            {loading ? t('saving') : t('saveChanges')}
+          <button type="submit" disabled={loading || compressingPhoto} className="btn-primary" style={{ padding: '0.75rem', marginTop: '0.5rem', minHeight: '44px' }}>
+            {compressingPhoto ? '...' : (loading ? t('saving') : t('saveChanges'))}
           </button>
         </form>
 

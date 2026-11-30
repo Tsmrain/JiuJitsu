@@ -5,7 +5,7 @@ import logging
 from typing import List, Optional, Union, Dict, Any
 from uuid import UUID, uuid4
 from fastapi import APIRouter, HTTPException, status, Header
-from pydantic import BaseModel, EmailStr, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator
 import urllib.request
 import urllib.parse
 import json
@@ -32,7 +32,8 @@ def _validate_username_str(v: str) -> str:
 
 
 class SignupRequest(BaseModel):
-    nombre_completo: str
+    email: Optional[str] = None
+    nombre_completo: Optional[str] = None
     username: str
     password: str
     rol: str = "alumno" # Registro público restringido estrictamente a 'alumno'
@@ -42,6 +43,18 @@ class SignupRequest(BaseModel):
     @classmethod
     def validate_username(cls, v: str) -> str:
         return _validate_username_str(v)
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        clean = v.strip().lower()
+        if clean == "":
+            return None
+        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", clean):
+            raise ValueError("Formato de correo electrónico inválido.")
+        return clean
 
 class LoginResponse(BaseModel):
     token: str
@@ -53,6 +66,8 @@ class LoginResponse(BaseModel):
     avatar_url: Optional[str] = None
     sucursal_id: Optional[UUID] = None
     sucursal_nombre: str
+    sucursales_ids: List[UUID] = Field(default_factory=list)
+    sucursales_nombres: List[str] = Field(default_factory=list)
     idioma_preferido: Optional[str] = "es"
     estado_suscripcion: Optional[str] = None
     fecha_expiracion: Optional[str] = None
@@ -70,7 +85,9 @@ class AlumnoPendienteResponse(BaseModel):
     fecha_expiracion: Optional[datetime] = None
 
 class ActivarPaseRequest(BaseModel):
-    dias: Optional[int] = 30
+    dias: Optional[int] = None
+    cantidad: Optional[int] = None
+    unidad: Optional[str] = None  # 'hora' | 'dia' | 'semana' | 'mes'
     notas: Optional[str] = None
 
 class ActivarPaseResponse(BaseModel):
@@ -80,6 +97,8 @@ class ActivarPaseResponse(BaseModel):
     estado_suscripcion: str
     fecha_expiracion: Optional[datetime] = None
     profesor_id: UUID
+    unidad: Optional[str] = None
+    cantidad: Optional[int] = None
 
 class CambiarSucursalRequest(BaseModel):
     nueva_sucursal_id: UUID
@@ -102,6 +121,10 @@ class SucursalCreate(BaseModel):
     direccion: Optional[str] = None
     latitud: float
     longitud: float
+    google_maps_url: Optional[str] = None
+    horarios: Optional[str] = None
+    precios: Optional[str] = None
+    logo_url: Optional[str] = None
 
 class SucursalResponse(BaseModel):
     id: UUID
@@ -111,6 +134,11 @@ class SucursalResponse(BaseModel):
     direccion: Optional[str] = None
     latitud: float
     longitud: float
+    google_maps_url: Optional[str] = None
+    horarios: Optional[str] = None
+    precios: Optional[str] = None
+    logo_url: Optional[str] = None
+    profesores_count: int = 0
 
 class ProfesorResponse(BaseModel):
     user_id: UUID
@@ -120,6 +148,8 @@ class ProfesorResponse(BaseModel):
     avatar_url: Optional[str] = None
     sucursal_id: Optional[UUID] = None
     sucursal_nombre: str
+    sucursales_ids: List[UUID] = Field(default_factory=list)
+    sucursales_nombres: List[str] = Field(default_factory=list)
 
 class ParseGmapsRequest(BaseModel):
     url: str
@@ -157,7 +187,8 @@ class AdminCreateProfesorRequest(BaseModel):
     username: str
     password: str
     email: Optional[str] = None
-    sucursal_id: UUID
+    sucursal_id: Optional[UUID] = None
+    sucursales_ids: Optional[List[UUID]] = None
     idioma_preferido: str = "es"
 
     @field_validator("username")
@@ -176,6 +207,7 @@ class AdminUpdateProfesorRequest(BaseModel):
     email: Optional[str] = None
     password: Optional[str] = None
     sucursal_id: Optional[UUID] = None
+    sucursales_ids: Optional[List[UUID]] = None
     rol: Optional[str] = None
     idioma_preferido: Optional[str] = None
 
@@ -403,16 +435,23 @@ async def login(req: LoginRequest):
     db = get_db()
     
     # 1. Llamar al RPC authenticate (SECURITY DEFINER en PostgreSQL — no expone la tabla usuarios a anon)
-    try:
-        token_resp = db.rpc("authenticate", {
-            "email": req.username_or_email.strip().lower(),
-            "password": req.password
-        })
-    except Exception:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect username or password."
-        )
+    raw_identifier = req.username_or_email.strip()
+    token_resp = None
+    candidates = [raw_identifier]
+    if raw_identifier.lower() != raw_identifier:
+        candidates.append(raw_identifier.lower())
+
+    for candidate in candidates:
+        try:
+            resp = db.rpc("authenticate", {
+                "email": candidate,
+                "password": req.password
+            })
+            if resp and resp.get("token"):
+                token_resp = resp
+                break
+        except Exception:
+            continue
 
     # PostgREST puede devolver {"token": None} si el RPC retorna NULL (credenciales inválidas)
     if not token_resp or not token_resp.get("token"):
@@ -509,19 +548,58 @@ async def signup(req: SignupRequest):
     rol_final = "alumno"
 
     usr_clean = req.username.strip().lower()
-    usr_email = f"{usr_clean}@mock.com"
+    if not req.email and not (req.nombre_completo and req.nombre_completo.strip()):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Debes ingresar tu correo electrónico."
+        )
+    usr_email = req.email if req.email else f"{usr_clean}@mock.com"
+    nombre_final = (
+        req.nombre_completo.strip()
+        if (req.nombre_completo and req.nombre_completo.strip())
+        else req.username.strip()
+    )
 
-    # Validar sucursal (sucursales SÍ es legible por anon)
+    # Validar sucursal y que cuente con al menos 1 profesor asignado
+    counts_map: Dict[str, int] = {}
+    has_counts = False
+    try:
+        counts_rows = db.rpc("sucursales_profesores_counts", {})
+        if isinstance(counts_rows, list):
+            has_counts = True
+            for r in counts_rows:
+                counts_map[str(r["sucursal_id"])] = int(r.get("profesores_count") or 0)
+    except Exception:
+        has_counts = False
+
     sucursal = None
     if req.sucursal_id:
         sucursales = db.get("sucursales", {"id": f"eq.{req.sucursal_id}"})
-        if sucursales:
-            sucursal = sucursales[0]
+        if not sucursales:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Sucursal no encontrada."
+            )
+        sucursal = sucursales[0]
+        if has_counts and counts_map.get(str(sucursal["id"]), 0) <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="La sucursal seleccionada aún no tiene profesores asignados. Por favor elige otra sede con instructores disponibles."
+            )
 
     if not sucursal:
         all_sucursales = db.get("sucursales", {})
         if all_sucursales:
-            sucursal = all_sucursales[0]
+            if has_counts:
+                sucursales_con_profs = [s for s in all_sucursales if counts_map.get(str(s["id"]), 0) > 0]
+                if not sucursales_con_profs:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="No hay sucursales con profesores disponibles para registro en este momento."
+                    )
+                sucursal = sucursales_con_profs[0]
+            else:
+                sucursal = all_sucursales[0]
         else:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -530,7 +608,7 @@ async def signup(req: SignupRequest):
 
     try:
         created_users = db.rpc("public_signup", {
-            "p_nombre_completo": req.nombre_completo,
+            "p_nombre_completo": nombre_final,
             "p_username": req.username.strip(),
             "p_email": usr_email,
             "p_password": req.password,
@@ -538,8 +616,14 @@ async def signup(req: SignupRequest):
             "p_sucursal_id": sucursal["id"]
         })
     except Exception as e:
-        err = str(e).lower()
-        if "unique" in err or "duplicate" in err or "23505" in err:
+        resp_body = getattr(getattr(e, "response", None), "text", "") or ""
+        err = f"{e} {resp_body}".lower()
+        if any(k in err for k in ("unique", "duplicate", "23505", "409", "conflict")):
+            if "email" in err:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Email '{usr_email}' is already registered."
+                )
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Username '{req.username}' is already registered."
@@ -594,6 +678,8 @@ async def listar_usuarios(authorization: Optional[str] = Header(None)):
             avatar_url=u.get("avatar_url"),
             sucursal_id=UUID(u["sucursal_id"]) if u.get("sucursal_id") else None,
             sucursal_nombre=u.get("sucursal_nombre") or "Sucursal Eliminada",
+            sucursales_ids=[UUID(str(sid)) for sid in (u.get("sucursales_ids") or []) if sid],
+            sucursales_nombres=[str(sn) for sn in (u.get("sucursales_nombres") or []) if sn],
             idioma_preferido=get_user_idioma(u["id"]),
             estado_suscripcion=u.get("estado_suscripcion") or ("activo" if u.get("rol") in ("admin", "profesor") else "pendiente"),
             fecha_expiracion=str(u.get("fecha_expiracion")) if u.get("fecha_expiracion") else None
@@ -667,6 +753,8 @@ def _row_to_login_response(u: Dict[str, Any], token: str = "") -> LoginResponse:
     """Convierte una fila de usuario devuelta por RPC en LoginResponse uniforme."""
     rol = u.get("rol", "profesor")
     sub_status = u.get("estado_suscripcion") or ("activo" if rol in ("admin", "profesor") else "pendiente")
+    raw_ids = u.get("sucursales_ids") or ([u["sucursal_id"]] if u.get("sucursal_id") else [])
+    raw_names = u.get("sucursales_nombres") or ([u["sucursal_nombre"]] if u.get("sucursal_nombre") else [])
     return LoginResponse(
         token=token,
         user_id=UUID(str(u["id"])),
@@ -677,6 +765,8 @@ def _row_to_login_response(u: Dict[str, Any], token: str = "") -> LoginResponse:
         avatar_url=u.get("avatar_url"),
         sucursal_id=UUID(str(u["sucursal_id"])) if u.get("sucursal_id") else None,
         sucursal_nombre=u.get("sucursal_nombre") or "Sucursal Eliminada",
+        sucursales_ids=[UUID(str(sid)) for sid in raw_ids if sid],
+        sucursales_nombres=[str(sn) for sn in raw_names if sn],
         idioma_preferido=(u.get("idioma_preferido") or "es").lower(),
         estado_suscripcion=sub_status,
         fecha_expiracion=str(u["fecha_expiracion"]) if u.get("fecha_expiracion") else None,
@@ -687,7 +777,7 @@ async def crear_profesor_admin(
     req: AdminCreateProfesorRequest,
     authorization: Optional[str] = Header(None),
 ):
-    """Crea una nueva cuenta de Profesor activa asignada a una sucursal (solo Admin)."""
+    """Crea una nueva cuenta de Profesor activa asignada a una o varias sucursales (solo Admin)."""
     require_admin(authorization)
     if not req.nombre_completo.strip():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="El nombre completo es obligatorio.")
@@ -698,24 +788,34 @@ async def crear_profesor_admin(
     if lang_clean not in ("es", "pt", "en"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Idioma no soportado. Valores permitidos: 'es', 'pt', 'en'.")
 
+    branch_ids = list(dict.fromkeys([b for b in (req.sucursales_ids or []) if b]))
+    if not branch_ids and req.sucursal_id:
+        branch_ids = [req.sucursal_id]
+    if not branch_ids:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Debes asignar al menos una sucursal al profesor.")
+    primary_branch = req.sucursal_id if (req.sucursal_id and req.sucursal_id in branch_ids) else branch_ids[0]
+
     db = get_db()
-    sucursales = db.get("sucursales", {"id": f"eq.{req.sucursal_id}"})
-    if not sucursales:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sucursal no encontrada.")
+    for b_id in branch_ids:
+        sucursales = db.get("sucursales", {"id": f"eq.{b_id}"})
+        if not sucursales:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sucursal no encontrada.")
 
     usr_clean = req.username.strip()
     usr_email = str(req.email).strip().lower() if req.email else f"{usr_clean.lower()}@corpocmente.com"
 
     try:
-        rows = db.rpc("admin_create_profesor", {
+        rpc_params: Dict[str, Any] = {
             "p_nombre_completo": req.nombre_completo.strip(),
             "p_username": usr_clean,
             "p_email": usr_email,
             "p_password": req.password,
-            "p_sucursal_id": str(req.sucursal_id),
+            "p_sucursal_id": str(primary_branch),
             "p_rol": "profesor",
             "p_idioma_preferido": lang_clean,
-        })
+            "p_sucursales_ids": [str(b) for b in branch_ids],
+        }
+        rows = db.rpc("admin_create_profesor", rpc_params)
     except Exception as e:
         err = str(e).lower()
         if "unique" in err or "duplicate" in err or "23505" in err:
@@ -736,7 +836,7 @@ async def actualizar_profesor_admin(
     req: AdminUpdateProfesorRequest,
     authorization: Optional[str] = Header(None),
 ):
-    """Modifica nombre, usuario, correo, contraseña opcional, sucursal, idioma o rol de un profesor (solo Admin)."""
+    """Modifica nombre, usuario, correo, contraseña opcional, sucursal(es), idioma o rol de un profesor (solo Admin)."""
     caller = require_admin(authorization)
     caller_uid = str(caller.get("uid") or "")
 
@@ -757,9 +857,17 @@ async def actualizar_profesor_admin(
         if str(user_id) == caller_uid:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No puedes cambiar el rol de tu propia cuenta de administrador.")
 
+    branch_ids = list(dict.fromkeys([b for b in (req.sucursales_ids or []) if b])) if req.sucursales_ids is not None else None
+    if branch_ids is not None and len(branch_ids) == 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Debes asignar al menos una sucursal al profesor.")
+    primary_branch = req.sucursal_id
+    if branch_ids:
+        primary_branch = req.sucursal_id if (req.sucursal_id and req.sucursal_id in branch_ids) else branch_ids[0]
+
     db = get_db()
-    if req.sucursal_id is not None:
-        sucursales = db.get("sucursales", {"id": f"eq.{req.sucursal_id}"})
+    branches_to_check = branch_ids if branch_ids is not None else ([primary_branch] if primary_branch else [])
+    for b_id in branches_to_check:
+        sucursales = db.get("sucursales", {"id": f"eq.{b_id}"})
         if not sucursales:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sucursal no encontrada.")
 
@@ -770,9 +878,10 @@ async def actualizar_profesor_admin(
             "p_username": req.username.strip() if req.username else None,
             "p_email": str(req.email).strip().lower() if req.email else None,
             "p_password": req.password if (req.password and req.password.strip() != "") else None,
-            "p_sucursal_id": str(req.sucursal_id) if req.sucursal_id else None,
+            "p_sucursal_id": str(primary_branch) if primary_branch else None,
             "p_rol": rol_clean,
             "p_idioma_preferido": lang_clean,
+            "p_sucursales_ids": [str(b) for b in branch_ids] if branch_ids is not None else None,
         })
     except Exception as e:
         err = str(e).lower()
@@ -1019,16 +1128,32 @@ async def eliminar_usuario(
 @router.get("/sucursales", response_model=List[SucursalResponse], status_code=status.HTTP_200_OK)
 async def listar_sucursales():
     """
-    Lista todas las sucursales globales registradas con sus coordenadas geográficas.
+    Lista todas las sucursales globales registradas con sus coordenadas geográficas
+    y conteo de profesores asignados.
     """
     db = get_db()
     sucursales = db.get("sucursales")
-    return [SucursalResponse(id=UUID(s["id"]), **{k:v for k,v in s.items() if k != "id"}) for s in sucursales]
+    counts_map: Dict[str, int] = {}
+    try:
+        counts_rows = db.rpc("sucursales_profesores_counts", {})
+        if isinstance(counts_rows, list):
+            for r in counts_rows:
+                counts_map[str(r["sucursal_id"])] = int(r.get("profesores_count") or 0)
+    except Exception:
+        pass
+    return [
+        SucursalResponse(
+            id=UUID(s["id"]),
+            profesores_count=counts_map.get(str(s["id"]), 0),
+            **{k: v for k, v in s.items() if k != "id"}
+        )
+        for s in sucursales
+    ]
 
 @router.get("/profesores", response_model=List[ProfesorResponse], status_code=status.HTTP_200_OK)
 async def listar_profesores(sucursal_id: Optional[UUID] = None):
     """
-    Lista los profesores registrados, opcionalmente filtrados por sucursal.
+    Lista los profesores registrados, opcionalmente filtrados por sucursal (incluyendo multi-sucursal).
     Usa RPC SECURITY DEFINER para no exponer la tabla usuarios a anon.
     """
     db = get_db()
@@ -1039,6 +1164,8 @@ async def listar_profesores(sucursal_id: Optional[UUID] = None):
 
     resultado = []
     for p in profesores:
+        raw_ids = p.get("sucursales_ids") or ([p["sucursal_id"]] if p.get("sucursal_id") else [])
+        raw_names = p.get("sucursales_nombres") or ([p["sucursal_nombre"]] if p.get("sucursal_nombre") else [])
         resultado.append(ProfesorResponse(
             user_id=UUID(p["id"]),
             nombre_completo=p["nombre_completo"],
@@ -1046,7 +1173,9 @@ async def listar_profesores(sucursal_id: Optional[UUID] = None):
             email=p["email"],
             avatar_url=p.get("avatar_url"),
             sucursal_id=UUID(p["sucursal_id"]) if p.get("sucursal_id") else None,
-            sucursal_nombre=p.get("sucursal_nombre") or "Sucursal Eliminada"
+            sucursal_nombre=p.get("sucursal_nombre") or "Sucursal Eliminada",
+            sucursales_ids=[UUID(str(sid)) for sid in raw_ids if sid],
+            sucursales_nombres=[str(sn) for sn in raw_names if sn],
         ))
 
     return resultado
@@ -1058,26 +1187,21 @@ async def listar_alumnos(
 ):
     """
     Lista alumnos (para panel del profesor).
-    - Profesor: solo ve alumnos de su propia sucursal.
+    - Profesor: ve alumnos de todas sus sucursales asignadas.
     - Admin: ve todos.
     """
     caller = require_auth(authorization)
 
-    # Si es profesor, forzar su propia sucursal
+    db = get_db()
+    params = {}
     if caller.get("role") == "profesor":
-        caller_sucursal = caller.get("sucursal_id")
-        if not caller_sucursal:
-            return []
-        p_sucursal_id = UUID(caller_sucursal)
+        params["p_profesor_id"] = str(caller.get("uid"))
     elif caller.get("role") != "admin":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Instructor or administrator privileges required."
         )
-
-    db = get_db()
-    params = {}
-    if p_sucursal_id:
+    elif p_sucursal_id:
         params["p_sucursal_id"] = str(p_sucursal_id)
 
     try:
@@ -1147,34 +1271,69 @@ async def activar_pase_tatami(
     authorization: Optional[str] = Header(None)
 ):
     """
-    Activa el 'Pase de Tatami' por 30 días para un alumno tras verificación de pago en tatami.
+    Activa el 'Pase de Tatami' por hora, día, semana o mes (por defecto 1 mes / 30 días)
+    tras verificación de pago presencial.
     Solo accesible por profesores de la misma sucursal o administradores.
     """
     caller = require_staff(authorization)
     db = get_db()
     profesor_id = caller.get("uid")
-    dias = req.dias if req and req.dias else 30
+
+    unidad = None
+    cantidad = None
+    dias = 30
+
+    if req:
+        if req.unidad is not None and req.unidad.strip() != "":
+            unidad_norm = req.unidad.strip().lower().replace("día", "dia")
+            if unidad_norm not in ("hora", "dia", "semana", "mes"):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Unsupported billing unit. Allowed values: hora, dia, semana, mes."
+                )
+            unidad = unidad_norm
+            cantidad = req.cantidad if req.cantidad is not None else 1
+            if cantidad <= 0:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Duration quantity must be greater than zero."
+                )
+        elif req.dias is not None:
+            if req.dias <= 0:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Days must be greater than zero."
+                )
+            dias = req.dias
 
     try:
         res = db.rpc("activar_pase_alumno", {
             "p_alumno_id": str(alumno_id),
             "p_profesor_id": str(profesor_id),
-            "p_dias": dias
+            "p_dias": dias,
+            "p_cantidad": cantidad,
+            "p_unidad": unidad,
         })
         if isinstance(res, str):
             res = json.loads(res)
-        logger.info(f"[AUDITORIA] Pase de Tatami activado para alumno {alumno_id} por {caller.get('email')} ({profesor_id}) por {dias} días.")
+        logger.info(
+            f"[AUDITORIA] Pase de Tatami activado para alumno {alumno_id} por {caller.get('email')} ({profesor_id}) "
+            f"[{res.get('cantidad')} {res.get('unidad')}]."
+        )
         return ActivarPaseResponse(
             success=True,
             alumno_id=alumno_id,
             nombre_completo=res.get("nombre_completo"),
             estado_suscripcion=res.get("estado_suscripcion", "activo"),
             fecha_expiracion=res.get("fecha_expiracion"),
-            profesor_id=UUID(profesor_id)
+            profesor_id=UUID(profesor_id),
+            unidad=res.get("unidad"),
+            cantidad=res.get("cantidad"),
         )
     except Exception as e:
-        logger.error(f"Error activando pase de alumno: {e}")
-        err_msg = str(e)
+        resp_text = getattr(getattr(e, "response", None), "text", "") or ""
+        logger.error(f"Error activando pase de alumno: {e} {resp_text}")
+        err_msg = f"{e} {resp_text}"
         if "El profesor solo puede activar alumnos de su propia sucursal" in err_msg:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -1205,14 +1364,27 @@ async def listar_evaluaciones_alumno(
 
     # El alumno puede consultar su propio historial; el personal conserva el acceso actual.
     if caller.get("role") == "profesor":
+        caller_uid = str(caller.get("uid") or "")
         caller_sucursal = caller.get("sucursal_id")
-        if not caller_sucursal:
+        allowed_branches = {str(caller_sucursal)} if caller_sucursal else set()
+        try:
+            profs = db.rpc("admin_list_profesores", {})
+            for pr in profs or []:
+                if str(pr.get("id")) == caller_uid:
+                    for sid in (pr.get("sucursales_ids") or []):
+                        allowed_branches.add(str(sid))
+                    if pr.get("sucursal_id"):
+                        allowed_branches.add(str(pr["sucursal_id"]))
+        except Exception:
+            pass
+
+        if not allowed_branches:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Token missing academy.")
 
         alumno = db.rpc("admin_get_user_full", {"p_user_id": str(alumno_id)})
         if not alumno:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
-        if str(alumno[0].get("sucursal_id")) != str(caller_sucursal):
+        if str(alumno[0].get("sucursal_id")) not in allowed_branches:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You cannot view students from another academy."
@@ -1228,7 +1400,12 @@ async def listar_evaluaciones_alumno(
     except Exception:
         evaluaciones = []
 
-    for evaluacion in evaluaciones or []:
+    evaluaciones = [
+        ev for ev in (evaluaciones or [])
+        if (ev.get("estado") or "").lower() not in ("cancelado", "procesando", "en_progreso_worker")
+    ]
+
+    for evaluacion in evaluaciones:
         if not evaluacion.get("feedback_summary"):
             evaluacion["feedback_summary"] = clean_fallback_summary(evaluacion.get("feedback_gemini_es") or evaluacion.get("feedback_gemini_pt"))
 
@@ -1292,7 +1469,11 @@ async def crear_sucursal(nueva: SucursalCreate, authorization: Optional[str] = H
         "p_ciudad": nueva.ciudad,
         "p_direccion": nueva.direccion,
         "p_latitud": float(nueva.latitud),
-        "p_longitud": float(nueva.longitud)
+        "p_longitud": float(nueva.longitud),
+        "p_google_maps_url": nueva.google_maps_url.strip() if nueva.google_maps_url and nueva.google_maps_url.strip() else None,
+        "p_horarios": nueva.horarios.strip() if nueva.horarios and nueva.horarios.strip() else None,
+        "p_precios": nueva.precios.strip() if nueva.precios and nueva.precios.strip() else None,
+        "p_logo_url": nueva.logo_url.strip() if nueva.logo_url and nueva.logo_url.strip() else None,
     })
     if not created:
         raise HTTPException(status_code=500, detail="Error creating academy.")
@@ -1314,7 +1495,11 @@ async def actualizar_sucursal(sucursal_id: UUID, req: SucursalCreate, authorizat
         "p_ciudad": req.ciudad,
         "p_direccion": req.direccion,
         "p_latitud": float(req.latitud),
-        "p_longitud": float(req.longitud)
+        "p_longitud": float(req.longitud),
+        "p_google_maps_url": req.google_maps_url.strip() if req.google_maps_url and req.google_maps_url.strip() else None,
+        "p_horarios": req.horarios.strip() if req.horarios and req.horarios.strip() else None,
+        "p_precios": req.precios.strip() if req.precios and req.precios.strip() else None,
+        "p_logo_url": req.logo_url.strip() if req.logo_url and req.logo_url.strip() else None,
     })
     if not updated:
         raise HTTPException(
@@ -1351,6 +1536,80 @@ async def eliminar_sucursal(sucursal_id: UUID, authorization: Optional[str] = He
         )
     return None
 
+_OLC_ALPHABET = "23456789CFGHJMPQRVWX"
+
+
+def _encode_olc_10(lat: float, lng: float) -> str:
+    import math
+    lat = min(max(lat, -90.0), 90.0 - 1e-12)
+    lng = ((lng + 180.0) % 360.0) - 180.0
+    lat_val = int(math.floor((lat + 90.0) * 8000.0))
+    lng_val = int(math.floor((lng + 180.0) * 8000.0))
+    digits = [""] * 10
+    for i in range(4, -1, -1):
+        digits[2 * i + 1] = _OLC_ALPHABET[lng_val % 20]
+        digits[2 * i] = _OLC_ALPHABET[lat_val % 20]
+        lat_val //= 20
+        lng_val //= 20
+    return "".join(digits[:8]) + "+" + "".join(digits[8:10])
+
+
+def _decode_olc(code: str):
+    clean = code.replace("+", "").upper()
+    lat, lng = -90.0, -180.0
+    lat_res, lng_res = 400.0, 400.0
+    for i in range(0, min(len(clean), 10), 2):
+        lat_res /= 20.0
+        lng_res /= 20.0
+        lat += _OLC_ALPHABET.index(clean[i]) * lat_res
+        lng += _OLC_ALPHABET.index(clean[i + 1]) * lng_res
+    return lat + lat_res / 2.0, lng + lng_res / 2.0
+
+
+def _recover_plus_code_coords(code: str, ref_lat: Optional[float] = None, ref_lng: Optional[float] = None):
+    clean = code.strip().upper()
+    if "+" not in clean:
+        return None
+    plus_pos = clean.index("+")
+    if plus_pos >= 8:
+        return _decode_olc(clean)
+    if ref_lat is None or ref_lng is None:
+        return None
+    padding_len = 8 - plus_pos
+    resolution = 20.0 ** (2 - (padding_len // 2))
+    half_res = resolution / 2.0
+    ref_full = _encode_olc_10(ref_lat, ref_lng)
+    full_code = ref_full[:padding_len] + clean
+    lat, lng = _decode_olc(full_code)
+    if ref_lat + half_res < lat:
+        lat -= resolution
+    elif ref_lat - half_res > lat:
+        lat += resolution
+    if ref_lng + half_res < lng:
+        lng -= resolution
+    elif ref_lng - half_res > lng:
+        lng += resolution
+    return lat, lng
+
+
+def _extract_coords_from_gmaps_text(text: str):
+    if not text:
+        return None
+    pin_matches = re.findall(r"!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)", text)
+    if pin_matches:
+        return float(pin_matches[-1][0]), float(pin_matches[-1][1])
+    query_match = re.search(r"(?:q|query|ll|center)=(-?\d+\.\d+)(?:,|%2C)(-?\d+\.\d+)", text, re.I)
+    if query_match:
+        return float(query_match.group(1)), float(query_match.group(2))
+    at_match = re.search(r"@(-?\d+\.\d+),(-?\d+\.\d+)", text)
+    if at_match:
+        return float(at_match.group(1)), float(at_match.group(2))
+    plain_match = re.match(r"^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$", text)
+    if plain_match:
+        return float(plain_match.group(1)), float(plain_match.group(2))
+    return None
+
+
 @router.post("/sucursales/parse-gmaps-link", response_model=ParseGmapsResponse, status_code=status.HTTP_200_OK)
 async def parse_gmaps_link(req: ParseGmapsRequest, authorization: Optional[str] = Header(None)):
     """
@@ -1358,84 +1617,135 @@ async def parse_gmaps_link(req: ParseGmapsRequest, authorization: Optional[str] 
     Requiere autenticación de staff (Admin o Profesor) para mitigar riesgos de SSRF.
     """
     require_staff(authorization)
-    url_input = req.url.strip()
+    raw_input = (req.url or "").strip().strip('"').strip("'")
+    url_match = re.search(r"https?://[^\s\"'<>]+", raw_input, re.I)
+    url_input = url_match.group(0) if url_match else raw_input
 
-    try:
-        http_req = urllib.request.Request(
-            url_input,
-            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
+    final_url = url_input
+    html_snippet = ""
+    coords = _extract_coords_from_gmaps_text(url_input)
+    if not coords and url_input.lower().startswith(("http://", "https://")):
+        try:
+            http_req = urllib.request.Request(
+                url_input,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
+            )
+            with urllib.request.urlopen(http_req, timeout=10) as resp:
+                final_url = resp.geturl()
+                coords = _extract_coords_from_gmaps_text(final_url)
+                if not coords:
+                    html_snippet = resp.read(250000).decode("utf-8", errors="ignore")
+        except Exception:
+            final_url = url_input
+
+    parsed_qs = urllib.parse.parse_qs(urllib.parse.urlparse(final_url).query)
+    q_param = urllib.parse.unquote(parsed_qs.get("q", [""])[0]).strip()
+    raw_q_match = re.search(r"[?&]q=([^&]+)", final_url)
+    raw_q_unquoted = urllib.parse.unquote(raw_q_match.group(1)) if raw_q_match else ""
+
+    # Si Google redirigió a ?q=<PlusCode> <Nombre>, <Ciudad> (sin coordenadas numéricas en la URL),
+    # el Plus Code identifica el pin exacto mientras que staticmap?center=... de la vista previa HTML
+    # suele ser solo un centro regional aproximado.
+    html_coords = _extract_coords_from_gmaps_text(html_snippet)
+    plus_match = (
+        re.search(r"\b([2-9CFGHJMPQRVWX]{4,8})\+([2-9CFGHJMPQRVWX]{2,3})\b", raw_q_unquoted or final_url, re.I)
+        or re.search(r"\b([2-9CFGHJMPQRVWX]*[2-9][2-9CFGHJMPQRVWX]*)\s+([2-9CFGHJMPQRVWX]*[2-9][2-9CFGHJMPQRVWX]*)\b", q_param, re.I)
+    )
+    if plus_match and (len(plus_match.group(1)) < 4 or len(plus_match.group(1)) > 8 or len(plus_match.group(2)) < 2 or len(plus_match.group(2)) > 3):
+        plus_match = None
+    if not coords and plus_match:
+        plus_code = f"{plus_match.group(1)}+{plus_match.group(2)}".upper()
+        ref_lat, ref_lng = html_coords if html_coords else (None, None)
+        if (ref_lat is None or ref_lng is None) and "," in q_param:
+            locality_q = q_param.split(",", 1)[1].strip()
+            if locality_q:
+                try:
+                    s_url = f"https://nominatim.openstreetmap.org/search?format=json&limit=1&q={urllib.parse.quote(locality_q)}"
+                    s_req = urllib.request.Request(s_url, headers={"User-Agent": "CorpoEMenteBJJ/1.0 (academy-branch-locator)"})
+                    with urllib.request.urlopen(s_req, timeout=8) as s_resp:
+                        s_data = json.loads(s_resp.read().decode("utf-8"))
+                        if s_data:
+                            ref_lat, ref_lng = float(s_data[0]["lat"]), float(s_data[0]["lon"])
+                except Exception:
+                    pass
+        try:
+            recovered = _recover_plus_code_coords(plus_code, ref_lat, ref_lng)
+            if recovered:
+                coords = recovered
+        except Exception as e:
+            logger.warning(f"Plus Code recovery failed for {plus_code}: {e}")
+
+    if not coords and html_coords:
+        coords = html_coords
+
+    if not coords:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No valid coordinates found in the provided link."
         )
-        with urllib.request.urlopen(http_req) as resp:
-            final_url = resp.geturl()
-    except Exception:
-        final_url = url_input
-
-    pin_matches = re.findall(r"!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)", final_url)
-    if pin_matches:
-        lat, lng = float(pin_matches[-1][0]), float(pin_matches[-1][1])
-    else:
-        query_match = re.search(r"(?:q|query|ll)=(-?\d+\.\d+),(-?\d+\.\d+)", final_url)
-        if query_match:
-            lat, lng = float(query_match.group(1)), float(query_match.group(2))
-        else:
-            at_match = re.search(r"@(-?\d+\.\d+),(-?\d+\.\d+)", final_url)
-            if at_match:
-                lat, lng = float(at_match.group(1)), float(at_match.group(2))
-            else:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="No valid coordinates found in the provided link."
-                )
+    lat, lng = coords
 
     place_name = None
     place_match = re.search(r"\/place\/([^\/@]+)", final_url)
     if place_match:
         raw_name = urllib.parse.unquote(place_match.group(1)).replace("+", " ")
         if not re.search(r"[2-9A-Z]{4,8}\+[2-9A-Z]{2,4}", raw_name, re.I):
-            place_name = raw_name
+            place_name = raw_name[:100]
+    elif q_param and not re.match(r"^\s*-?\d+\.\d+\s*,\s*-?\d+\.\d+\s*$", q_param):
+        q_main = q_param.split(",", 1)[0].strip()
+        q_clean = re.sub(r"\b[2-9CFGHJMPQRVWX]{4,8}[+\s][2-9CFGHJMPQRVWX]{2,3}\b", "", q_main, flags=re.I).strip(" -·,")
+        if q_clean:
+            place_name = q_clean[:100]
 
+    direccion, ciudad, pais = None, None, None
     nom_url = f"https://nominatim.openstreetmap.org/reverse?format=json&lat={lat}&lon={lng}&addressdetails=1"
     nom_req = urllib.request.Request(
         nom_url,
-        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
+        headers={"User-Agent": "CorpoEMenteBJJ/1.0 (academy-branch-locator)"}
     )
-    
-    direccion, ciudad, pais = None, None, None
     try:
-        with urllib.request.urlopen(nom_req) as nom_resp:
+        with urllib.request.urlopen(nom_req, timeout=8) as nom_resp:
             nom_data = json.loads(nom_resp.read().decode("utf-8"))
             addr = nom_data.get("address", {})
-            
+
             road = addr.get("road") or addr.get("pedestrian") or addr.get("building") or addr.get("amenity") or addr.get("university") or ""
             hn = addr.get("house_number")
             house_str = f" #{hn}" if hn else ""
             if road:
-                direccion = f"{road}{house_str}"
+                direccion = f"{road}{house_str}"[:200]
             else:
                 try:
                     import openlocationcode.openlocationcode as olc
                     full_code = olc.encode(lat, lng, 11)
                     short_code = full_code[4:12]
                     city_str = addr.get("city") or addr.get("town") or addr.get("municipality") or ""
-                    if city_str:
-                        direccion = f"{short_code}, {city_str}"
-                    else:
-                        direccion = short_code
+                    direccion = (f"{short_code}, {city_str}" if city_str else short_code)[:200]
                 except ImportError:
                     disp = nom_data.get("display_name", "")
                     if disp:
-                        direccion = disp.split(",")[0]
-            
+                        direccion = disp.split(",")[0][:200]
+
             ciudad = addr.get("city") or addr.get("town") or addr.get("municipality") or addr.get("state_district") or addr.get("state")
             pais = addr.get("country")
     except Exception as e:
-        pass
+        logger.warning(f"Nominatim reverse geocode fallback triggered: {e}")
+
+    if not ciudad or not pais:
+        try:
+            bdc_url = f"https://api.bigdatacloud.net/data/reverse-geocode-client?latitude={lat}&longitude={lng}&localityLanguage=es"
+            bdc_req = urllib.request.Request(bdc_url, headers={"User-Agent": "CorpoEMenteBJJ/1.0"})
+            with urllib.request.urlopen(bdc_req, timeout=8) as bdc_resp:
+                bdc = json.loads(bdc_resp.read().decode("utf-8"))
+                ciudad = ciudad or bdc.get("city") or bdc.get("locality") or bdc.get("principalSubdivision")
+                pais = pais or bdc.get("countryName")
+        except Exception as e:
+            logger.warning(f"BigDataCloud reverse geocode fallback error: {e}")
 
     return ParseGmapsResponse(
         nombre=place_name,
-        direccion=direccion,
-        ciudad=ciudad,
-        pais=pais,
+        direccion=direccion[:200] if direccion else None,
+        ciudad=ciudad[:50] if ciudad else None,
+        pais=pais[:50] if pais else None,
         latitud=lat,
         longitud=lng
     )

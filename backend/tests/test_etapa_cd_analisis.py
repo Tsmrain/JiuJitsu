@@ -46,7 +46,8 @@ def test_analizar_tecnica_con_video_pero_sin_vectores_qdrant_retorna_404():
 
     with patch("corpocmente.ui.api.routes.get_db") as mock_db_getter, \
          patch("corpocmente.infrastructure.persistence.qdrant_adapter.QdrantVectorAdapter") as mock_qdrant_cls, \
-         patch("corpocmente.ui.api.auth_routes.check_student_subscription", return_value={"activo": True}):
+         patch("corpocmente.ui.api.auth_routes.check_student_subscription", return_value={"activo": True}), \
+         patch("corpocmente.ui.api.routes._validar_video_dominio_o_422", return_value={"es_jiujitsu": True}):
 
         mock_db = MagicMock()
         mock_qdrant = MagicMock()
@@ -257,7 +258,8 @@ def test_analizar_video_error_409_sucursal_stale_retorna_400_amigable():
 
     with patch("corpocmente.ui.api.routes.get_db") as mock_db_getter, \
          patch("corpocmente.infrastructure.persistence.qdrant_adapter.QdrantVectorAdapter") as mock_qdrant_cls, \
-         patch("corpocmente.ui.api.auth_routes.check_student_subscription", return_value={"activo": True}):
+         patch("corpocmente.ui.api.auth_routes.check_student_subscription", return_value={"activo": True}), \
+         patch("corpocmente.ui.api.routes._validar_video_dominio_o_422", return_value={"es_jiujitsu": True}):
         
         mock_db = MagicMock()
         mock_qdrant = MagicMock()

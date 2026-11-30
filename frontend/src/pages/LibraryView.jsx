@@ -20,9 +20,31 @@ export default function LibraryView({ user, idioma, onClose, initialQuery, initi
   const [loadingManuales, setLoadingManuales] = useState(false);
   const [deletingManual, setDeletingManual] = useState(null);
   const [selectedPdf, setSelectedPdf] = useState(null);
+  const [pdfPage, setPdfPage] = useState(1);
+  const [pdfTotalPages, setPdfTotalPages] = useState(null);
   const initialQueryProcessed = useRef(false);
+  const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+
+  useEffect(() => {
+    if (!selectedPdf) {
+      setPdfPage(1);
+      setPdfTotalPages(null);
+      return;
+    }
+    const rawUrl = typeof selectedPdf === 'object' ? (selectedPdf.url || '') : '';
+    const pageMatch = rawUrl.match(/#page=(\d+)/i);
+    setPdfPage(pageMatch ? Math.max(1, parseInt(pageMatch[1], 10) || 1) : 1);
+    setPdfTotalPages(null);
+  }, [selectedPdf]);
 
   const t = (key) => getTranslation(idioma, key);
+
+  const isAlumno = user?.rol === 'alumno';
+  const isExpired = isAlumno && (
+    user?.estado_suscripcion === 'expirado' ||
+    (user?.fecha_expiracion && new Date(user.fecha_expiracion) <= new Date())
+  );
+  const isPassActive = !isAlumno || (user?.estado_suscripcion === 'activo' && !isExpired);
 
   useEffect(() => {
     if (initialImageUrl) {
@@ -36,6 +58,7 @@ export default function LibraryView({ user, idioma, onClose, initialQuery, initi
 
   const handleSearch = async (e, customQuery = null, customImage = undefined) => {
     if (e) e.preventDefault();
+    if (!isPassActive) return;
     const cleanQuery = (customQuery !== null ? customQuery : query).trim();
     if (!cleanQuery || loading) return;
     if (customQuery === null) {
@@ -141,12 +164,24 @@ export default function LibraryView({ user, idioma, onClose, initialQuery, initi
       : rawSourceUrl;
 
     if (pdfCandidate) {
-      const urlWithPage = (detectedPage && !pdfCandidate.includes('#') && pdfCandidate.toLowerCase().includes('.pdf'))
-        ? `${pdfCandidate}#page=${detectedPage}`
-        : pdfCandidate;
+      if (pdfCandidate.toLowerCase().includes('.pdf')) {
+        const targetPage = detectedPage ? Math.max(1, parseInt(detectedPage, 10) || 1) : 1;
+        const openUrl = getPdfOpenTabUrl(
+          {
+            nombre: src.cita || src.fuente_nombre || 'Manual',
+            url: pdfCandidate,
+            filename: src.fuente_nombre,
+          },
+          targetPage
+        );
+        if (openUrl) {
+          window.open(openUrl, '_blank', 'noopener,noreferrer');
+          return;
+        }
+      }
       setSelectedPdf({
         nombre: src.cita || src.fuente_nombre || 'Manual',
-        url: urlWithPage,
+        url: pdfCandidate,
         filename: src.fuente_nombre,
       });
       return;
@@ -215,14 +250,20 @@ export default function LibraryView({ user, idioma, onClose, initialQuery, initi
   }, [initialQuery, initialImageUrl]);
 
   useEffect(() => {
-    if (activeTab === 'catalog' && manuales.length === 0) {
+    if (isPassActive && activeTab === 'catalog' && manuales.length === 0) {
       fetchManuales();
     }
-  }, [activeTab]);
+  }, [activeTab, isPassActive]);
+
+  const normalizeRelativeApiUrl = (rawUrl) => {
+    if (!rawUrl || typeof rawUrl !== 'string') return '';
+    return rawUrl.trim().replace(/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?/i, '');
+  };
 
   const getMediaUrl = (relativeUrl) => {
     if (!relativeUrl) return '';
-    const [baseWithoutHash, hash] = relativeUrl.split('#');
+    const cleaned = normalizeRelativeApiUrl(relativeUrl);
+    const [baseWithoutHash, hash] = cleaned.split('#');
     const fullUrl = baseWithoutHash.startsWith('http') ? baseWithoutHash : `${API_BASE}${baseWithoutHash}`;
     const separator = fullUrl.includes('?') ? '&' : '?';
     const withToken = user?.token ? `${fullUrl}${separator}token=${encodeURIComponent(user.token)}` : fullUrl;
@@ -233,7 +274,8 @@ export default function LibraryView({ user, idioma, onClose, initialQuery, initi
     if (!itemOrFilename) return '';
     let raw;
     if (typeof itemOrFilename === 'object' && itemOrFilename.url) {
-      raw = itemOrFilename.url.startsWith('http') ? itemOrFilename.url : `${API_BASE}${itemOrFilename.url}`;
+      const cleaned = normalizeRelativeApiUrl(itemOrFilename.url);
+      raw = cleaned.startsWith('http') ? cleaned : `${API_BASE}${cleaned}`;
     } else {
       const filename = typeof itemOrFilename === 'object' ? (itemOrFilename.filename || itemOrFilename.fuente_nombre) : itemOrFilename;
       raw = `${API_BASE}/api/v1/conocimiento/manuales/${encodeURIComponent(filename)}`;
@@ -242,6 +284,34 @@ export default function LibraryView({ user, idioma, onClose, initialQuery, initi
     const separator = baseWithoutHash.includes('?') ? '&' : '?';
     const withToken = user?.token ? `${baseWithoutHash}${separator}token=${encodeURIComponent(user.token)}` : baseWithoutHash;
     return hash ? `${withToken}#${hash}` : withToken;
+  };
+
+  const getPdfPageImageUrl = (itemOrFilename, pageNum) => {
+    const fullPdfUrl = getPdfUrl(itemOrFilename);
+    const [baseWithoutHash] = fullPdfUrl.split('#');
+    const pathPart = baseWithoutHash.split('?')[0] || '';
+    const filename = decodeURIComponent(pathPart.split('/').pop() || '');
+    if (!filename) return '';
+    const base = `${API_BASE}/api/v1/conocimiento/archivos/${encodeURIComponent(filename)}/pagina/${Math.max(1, pageNum)}`;
+    return user?.token ? `${base}?fmt=jpg&token=${encodeURIComponent(user.token)}` : `${base}?fmt=jpg`;
+  };
+
+  const getPdfOpenTabUrl = (itemOrFilename, explicitPage = null) => {
+    const fullPdfUrl = getPdfUrl(itemOrFilename);
+    const [baseWithoutHash, hash] = fullPdfUrl.split('#');
+    const pathPart = baseWithoutHash.split('?')[0] || '';
+    const filename = decodeURIComponent(pathPart.split('/').pop() || '');
+    if (!filename || !filename.toLowerCase().endsWith('.pdf')) {
+      return fullPdfUrl;
+    }
+    const hashMatch = (hash || '').match(/page=(\d+)/i);
+    const parsedPage = explicitPage || (hashMatch ? parseInt(hashMatch[1], 10) : 1) || 1;
+    const bookTitle = cleanBookName(itemOrFilename);
+    const params = new URLSearchParams();
+    params.set('page', String(Math.max(1, parsedPage)));
+    if (bookTitle) params.set('title', bookTitle);
+    if (user?.token) params.set('token', user.token);
+    return `${API_BASE}/api/v1/conocimiento/archivos/${encodeURIComponent(filename)}/visor?${params.toString()}`;
   };
 
   const cleanBookName = (itemOrFilename) => {
@@ -254,6 +324,37 @@ export default function LibraryView({ user, idioma, onClose, initialQuery, initi
       .replace(/[-_]/g, ' ')
       .replace(/\b\w/g, (c) => c.toUpperCase());
   };
+
+  if (!isPassActive) {
+    return (
+      <div style={{ width: '100%', maxWidth: '820px', margin: '2rem auto', padding: '1.5rem 1rem', boxSizing: 'border-box' }}>
+        <div
+          className="subscription-wall-banner"
+          style={{
+            background: 'linear-gradient(135deg, rgba(208, 17, 24, 0.25) 0%, rgba(20, 20, 20, 0.95) 100%)',
+            border: '2px solid var(--brand-red)',
+            borderRadius: '14px',
+            padding: '2rem',
+            textAlign: 'center',
+            boxShadow: '0 0 25px rgba(208, 17, 24, 0.45)',
+          }}
+        >
+          <div style={{ fontSize: '2.5rem', marginBottom: '0.5rem' }}>📖🔒</div>
+          <h3 style={{ color: 'var(--brand-red)', margin: '0 0 0.6rem 0', fontSize: '1.3rem', fontWeight: 'bold' }}>
+            {t('passStatus')}: {isExpired ? t('expiredStatus') : t('pendingStatus')}
+          </h3>
+          <p style={{ color: 'white', fontSize: '0.95rem', lineHeight: '1.5', maxWidth: '580px', margin: '0 auto 1.25rem auto' }}>
+            {isExpired ? t('subscriptionExpiredWarning') : t('subscriptionPendingWarning')}
+          </p>
+          {onClose && (
+            <button type="button" onClick={onClose} className="btn-secondary">
+              ✕ {t('close')}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div style={{ width: '100%', maxWidth: '1200px', margin: '0 auto', padding: '1.5rem 1rem', boxSizing: 'border-box' }}>
@@ -519,7 +620,38 @@ export default function LibraryView({ user, idioma, onClose, initialQuery, initi
                         : isInstructorMsg
                           ? `Ver nota del instructor: ${rawBookName}`
                           : `${rawBookName}${detectedPage ? ` (p. ${detectedPage})` : ''}${src.contenido_texto ? ` — ${src.contenido_texto.slice(0, 150)}` : ''}`;
-                      return (
+                      if (!isPassActive) {
+    return (
+      <div style={{ width: '100%', maxWidth: '820px', margin: '2rem auto', padding: '1.5rem 1rem', boxSizing: 'border-box' }}>
+        <div
+          className="subscription-wall-banner"
+          style={{
+            background: 'linear-gradient(135deg, rgba(208, 17, 24, 0.25) 0%, rgba(20, 20, 20, 0.95) 100%)',
+            border: '2px solid var(--brand-red)',
+            borderRadius: '14px',
+            padding: '2rem',
+            textAlign: 'center',
+            boxShadow: '0 0 25px rgba(208, 17, 24, 0.45)',
+          }}
+        >
+          <div style={{ fontSize: '2.5rem', marginBottom: '0.5rem' }}>📖🔒</div>
+          <h3 style={{ color: 'var(--brand-red)', margin: '0 0 0.6rem 0', fontSize: '1.3rem', fontWeight: 'bold' }}>
+            {t('passStatus')}: {isExpired ? t('expiredStatus') : t('pendingStatus')}
+          </h3>
+          <p style={{ color: 'white', fontSize: '0.95rem', lineHeight: '1.5', maxWidth: '580px', margin: '0 auto 1.25rem auto' }}>
+            {isExpired ? t('subscriptionExpiredWarning') : t('subscriptionPendingWarning')}
+          </p>
+          {onClose && (
+            <button type="button" onClick={onClose} className="btn-secondary">
+              ✕ {t('close')}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
                         <span
                           key={src.id || `${msg.id}-src-${sIdx}`}
                           title={chipTooltip}
@@ -650,7 +782,38 @@ export default function LibraryView({ user, idioma, onClose, initialQuery, initi
                         ? (t('docxKnowledgeBadge') || 'Documento Word (DOCX)')
                         : 'Manual de Conocimiento';
 
-                return (
+                if (!isPassActive) {
+    return (
+      <div style={{ width: '100%', maxWidth: '820px', margin: '2rem auto', padding: '1.5rem 1rem', boxSizing: 'border-box' }}>
+        <div
+          className="subscription-wall-banner"
+          style={{
+            background: 'linear-gradient(135deg, rgba(208, 17, 24, 0.25) 0%, rgba(20, 20, 20, 0.95) 100%)',
+            border: '2px solid var(--brand-red)',
+            borderRadius: '14px',
+            padding: '2rem',
+            textAlign: 'center',
+            boxShadow: '0 0 25px rgba(208, 17, 24, 0.45)',
+          }}
+        >
+          <div style={{ fontSize: '2.5rem', marginBottom: '0.5rem' }}>📖🔒</div>
+          <h3 style={{ color: 'var(--brand-red)', margin: '0 0 0.6rem 0', fontSize: '1.3rem', fontWeight: 'bold' }}>
+            {t('passStatus')}: {isExpired ? t('expiredStatus') : t('pendingStatus')}
+          </h3>
+          <p style={{ color: 'white', fontSize: '0.95rem', lineHeight: '1.5', maxWidth: '580px', margin: '0 auto 1.25rem auto' }}>
+            {isExpired ? t('subscriptionExpiredWarning') : t('subscriptionPendingWarning')}
+          </p>
+          {onClose && (
+            <button type="button" onClick={onClose} className="btn-secondary">
+              ✕ {t('close')}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
                   <div
                     key={idx}
                     className="glass-panel"
@@ -706,14 +869,15 @@ export default function LibraryView({ user, idioma, onClose, initialQuery, initi
 
                     <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
                       {isPdf ? (
-                        <button
-                          type="button"
-                          onClick={() => setSelectedPdf({ nombre: title, url: isObject ? (bookItem.fuente_url || '') : '', filename })}
+                        <a
+                          href={getPdfOpenTabUrl(bookItem, 1)}
+                          target="_blank"
+                          rel="noopener noreferrer"
                           className="btn-primary"
-                          style={{ flex: 1, padding: '0.65rem 1rem', fontSize: '0.9rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem' }}
+                          style={{ flex: 1, padding: '0.65rem 1rem', fontSize: '0.9rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem', textDecoration: 'none' }}
                         >
-                          <span>👁️ {t('previewFile') || 'Previsualizar'}</span>
-                        </button>
+                          <span>📖 {t('openBook') || 'Abrir libro'}</span>
+                        </a>
                       ) : isImg ? (
                         <button
                           type="button"
@@ -743,16 +907,18 @@ export default function LibraryView({ user, idioma, onClose, initialQuery, initi
                         </a>
                       )}
 
-                      <a
-                        href={directUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="btn-secondary"
-                        style={{ padding: '0.65rem 0.9rem', fontSize: '0.85rem', display: 'flex', alignItems: 'center', justifyContent: 'center', textDecoration: 'none' }}
-                        title={t('openNewTab')}
-                      >
-                        ↗
-                      </a>
+                      {!isPdf && (
+                        <a
+                          href={directUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn-secondary"
+                          style={{ padding: '0.65rem 0.9rem', fontSize: '0.85rem', display: 'flex', alignItems: 'center', justifyContent: 'center', textDecoration: 'none' }}
+                          title={t('openNewTab')}
+                        >
+                          ↗
+                        </a>
+                      )}
                       {canDeleteManual && (
                         <button
                           type="button"
@@ -826,7 +992,7 @@ export default function LibraryView({ user, idioma, onClose, initialQuery, initi
               </span>
               <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center' }}>
                 <a
-                  href={getPdfUrl(selectedPdf)}
+                  href={getPdfOpenTabUrl(selectedPdf, isAndroid ? pdfPage : null)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn-secondary"
@@ -845,18 +1011,51 @@ export default function LibraryView({ user, idioma, onClose, initialQuery, initi
               </div>
             </div>
 
-            {/* Iframe Viewer */}
-            <div className="pdf-iframe-holder">
-              <iframe
-                src={getPdfUrl(selectedPdf)}
-                title={cleanBookName(selectedPdf)}
-                style={{
-                  width: '100%',
-                  height: '100%',
-                  border: 'none',
-                  display: 'block',
-                }}
-              />
+            {/* Viewer (Android renders page PNGs inline cleanly; Desktop/iOS uses native PDF iframe) */}
+            <div className="pdf-iframe-holder" style={isAndroid ? { display: 'flex', flexDirection: 'column', overflowY: 'auto', alignItems: 'center', padding: '0.75rem', boxSizing: 'border-box', gap: '0.65rem' } : undefined}>
+              {isAndroid ? (
+                <>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', background: 'rgba(0,0,0,0.65)', padding: '0.4rem 0.75rem', borderRadius: '8px', position: 'sticky', top: 0, zIndex: 2 }}>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={pdfPage <= 1}
+                      onClick={() => setPdfPage((p) => Math.max(1, p - 1))}
+                      style={{ padding: '0.3rem 0.7rem', fontSize: '0.85rem', minHeight: '36px', opacity: pdfPage <= 1 ? 0.45 : 1 }}
+                    >
+                      ◀
+                    </button>
+                    <span style={{ color: 'white', fontSize: '0.88rem', fontWeight: 'bold' }}>
+                      Pág. {pdfPage}{pdfTotalPages ? ` / ${pdfTotalPages}` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={pdfTotalPages !== null && pdfPage >= pdfTotalPages}
+                      onClick={() => setPdfPage((p) => p + 1)}
+                      style={{ padding: '0.3rem 0.7rem', fontSize: '0.85rem', minHeight: '36px', opacity: (pdfTotalPages !== null && pdfPage >= pdfTotalPages) ? 0.45 : 1 }}
+                    >
+                      ▶
+                    </button>
+                  </div>
+                  <img
+                    src={getPdfPageImageUrl(selectedPdf, pdfPage)}
+                    alt={`${cleanBookName(selectedPdf)} pág. ${pdfPage}`}
+                    style={{ width: '100%', maxWidth: '100%', height: 'auto', borderRadius: '6px', background: 'white' }}
+                  />
+                </>
+              ) : (
+                <iframe
+                  src={getPdfUrl(selectedPdf)}
+                  title={cleanBookName(selectedPdf)}
+                  style={{
+                    width: '100%',
+                    height: '100%',
+                    border: 'none',
+                    display: 'block',
+                  }}
+                />
+              )}
             </div>
           </div>
         </div>

@@ -4,14 +4,87 @@ No requiere entrenamiento ni dataset adicional. Muestrea N frames uniformes del
 video y agrega veredictos por mayoría de forma agnóstica al nombre del archivo.
 """
 
-from pathlib import Path
-from typing import Any, Dict, List, Optional
+from collections import OrderedDict
+import hashlib
 import logging
 import os
+import threading
+from pathlib import Path
+from typing import Any, Dict, List, Optional
 
 import cv2
 
 logger = logging.getLogger(__name__)
+
+_DOMAIN_CACHE: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+_DOMAIN_CACHE_LOCK = threading.Lock()
+_DOMAIN_CACHE_MAX = 64
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def validar_video_dominio_jiujitsu(
+    video_path: Path | str,
+    n_frames: int = 6,
+    threshold: float = 0.5,
+) -> Dict[str, Any]:
+    """Valida si un video corresponde a Jiu-Jitsu usando Qwen3-VL con cache SHA-256 y fallback LocalSpamFilter."""
+    vpath = Path(video_path)
+    if not vpath.exists():
+        return {"es_jiujitsu": False, "metodo": "none", "score": 0.0, "error": "not_found"}
+
+    digest = _sha256_file(vpath)
+    with _DOMAIN_CACHE_LOCK:
+        cached = _DOMAIN_CACHE.get(digest)
+        if cached is not None:
+            _DOMAIN_CACHE.move_to_end(digest)
+            return dict(cached)
+
+    resultado: Optional[Dict[str, Any]] = None
+    try:
+        from corpocmente.infrastructure.ai.local_vlm_adapter import LocalVLMAdapter
+
+        vlm = LocalVLMAdapter()
+        clf = clasificar_video_jiujitsu(
+            vpath, vlm_adapter=vlm, n_frames=n_frames, threshold=threshold
+        )
+        if clf.get("frames_total", 0) > 0:
+            resultado = {
+                "es_jiujitsu": bool(clf["es_jiujitsu"]),
+                "metodo": "qwen3_vl",
+                "score": clf.get("score", 0.0),
+                "frames_si": clf.get("frames_si", 0),
+                "frames_total": clf.get("frames_total", 0),
+            }
+    except Exception as exc:
+        logger.warning("Clasificador visual VLM no disponible (%s); usando LocalSpamFilter.", exc)
+
+    if resultado is None:
+        from corpocmente.infrastructure.ai.adapters import YOLOPoseAdapter
+        from corpocmente.infrastructure.ai.local_spam_filter import LocalSpamFilter
+
+        yolo = YOLOPoseAdapter()
+        filtro = LocalSpamFilter(yolo)
+        es_bjj = bool(filtro.validar_es_jiujitsu(str(vpath)))
+        resultado = {
+            "es_jiujitsu": es_bjj,
+            "metodo": "local_spam_filter",
+            "score": 1.0 if es_bjj else 0.0,
+        }
+
+    with _DOMAIN_CACHE_LOCK:
+        _DOMAIN_CACHE[digest] = dict(resultado)
+        _DOMAIN_CACHE.move_to_end(digest)
+        while len(_DOMAIN_CACHE) > _DOMAIN_CACHE_MAX:
+            _DOMAIN_CACHE.popitem(last=False)
+
+    return dict(resultado)
 
 PROMPT_JIUJITSU = (
     "Observa la imagen. ¿Es una práctica de Jiu-Jitsu brasileño (BJJ), "

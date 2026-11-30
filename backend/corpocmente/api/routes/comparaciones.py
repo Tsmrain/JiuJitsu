@@ -89,6 +89,16 @@ async def comparar_video_a_video(
     await _guardar_upload(video_alumno, path_alumno)
     await _guardar_upload(video_maestro, path_maestro)
 
+    from corpocmente.application.services.jiujitsu_classifier import validar_video_dominio_jiujitsu
+    veredicto = validar_video_dominio_jiujitsu(path_alumno)
+    if not veredicto.get("es_jiujitsu"):
+        path_alumno.unlink(missing_ok=True)
+        path_maestro.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="The provided video does not appear to be related to Brazilian Jiu-Jitsu or Grappling.",
+        )
+
     crear_comparacion(
         comparacion_id=comparacion_id,
         tecnica_id=tecnica_id,

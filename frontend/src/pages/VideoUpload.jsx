@@ -26,7 +26,7 @@ export default function VideoUpload({ user, onUploadStart, idioma }) {
   const isPassActive = !isAlumno || (user?.estado_suscripcion === 'activo' && !isExpired);
   const isPending = isAlumno && !isPassActive && !isExpired;
 
-  // 1. Load academy instructors
+  // 1. Load academy instructors (strictly scoped to user's branch; never leak other branches)
   const fetchProfesores = async () => {
     setLoadingProfesores(true);
     try {
@@ -34,17 +34,14 @@ export default function VideoUpload({ user, onUploadStart, idioma }) {
       const res = await fetch(`${API_BASE}/api/v1/profesores${sucursalQuery}`);
       if (res.ok) {
         const data = await res.json();
-        if (data && data.length > 0) {
+        if (Array.isArray(data) && data.length > 0) {
           setProfesores(data);
           setSelectedProfesor(data[0]);
         } else {
-          // Fallback to all instructors if none registered for this branch
-          const resAll = await fetch(`${API_BASE}/api/v1/profesores`);
-          if (resAll.ok) {
-            const dataAll = await resAll.json();
-            setProfesores(dataAll);
-            if (dataAll.length > 0) setSelectedProfesor(dataAll[0]);
-          }
+          setProfesores([]);
+          setSelectedProfesor(null);
+          setTecnicas([]);
+          setSelectedTecnica(null);
         }
       }
     } catch (err) {
@@ -136,7 +133,9 @@ export default function VideoUpload({ user, onUploadStart, idioma }) {
   const [spamError, setSpamError] = useState(null);
 
   const handleFile = async (selectedFile) => {
-    if (!selectedFile.type.startsWith('video/')) {
+    const isVideoMime = (selectedFile?.type || '').startsWith('video/');
+    const isVideoExt = /\.(mp4|mov|avi|mkv|webm)$/i.test(selectedFile?.name || '');
+    if (!isVideoMime && !isVideoExt) {
       alert(t('invalidVideoFile'));
       return;
     }
@@ -492,9 +491,11 @@ export default function VideoUpload({ user, onUploadStart, idioma }) {
                   <span style={{ fontWeight: 'bold', color: 'white' }}>{selectedProfesor ? selectedProfesor.nombre_completo : ''}</span>
                   <span style={{ fontSize: '0.8rem', color: 'rgba(255,255,255,0.7)' }}>{selectedTecnica.nombre}</span>
                 </div>
-                <span style={{ marginLeft: 'auto', background: (selectedTecnica.tiene_patron || selectedTecnica.tiene_video) ? '#22c55e' : 'var(--brand-red)', padding: '0.2rem 0.5rem', borderRadius: '4px', fontWeight: 'bold', fontSize: '0.75rem', color: 'white' }}>
-                  {(selectedTecnica.tiene_patron || selectedTecnica.tiene_video) ? t('withReferenceVideo') : t('noReferenceVideo')}
-                </span>
+                {!(selectedTecnica.tiene_patron || selectedTecnica.tiene_video) && (
+                  <span style={{ marginLeft: 'auto', background: 'var(--brand-red)', padding: '0.2rem 0.5rem', borderRadius: '4px', fontWeight: 'bold', fontSize: '0.75rem', color: 'white' }}>
+                    {t('noReferenceVideo')}
+                  </span>
+                )}
                 </div>
                 {selectedTecnica.mensaje_profesor && (
                   <div style={{ borderTop: '1px solid rgba(255,255,255,.1)', paddingTop: '.65rem', lineHeight: 1.5 }}>

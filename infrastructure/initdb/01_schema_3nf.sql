@@ -15,6 +15,10 @@ CREATE TABLE sucursales (
     direccion VARCHAR(200),
     latitud NUMERIC(10, 7),
     longitud NUMERIC(10, 7),
+    google_maps_url TEXT,
+    horarios TEXT,
+    precios TEXT,
+    logo_url TEXT,
     idioma_predeterminado VARCHAR(10) DEFAULT 'es',
     fecha_registro TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
@@ -31,6 +35,14 @@ CREATE TABLE usuarios (
     idioma_preferido VARCHAR(10) DEFAULT 'es',
     avatar_url TEXT,
     fecha_registro TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 2b. Tabla puente N:M: profesor_sucursales (un profesor puede dictar clases en varias sedes)
+CREATE TABLE IF NOT EXISTS profesor_sucursales (
+    profesor_id UUID NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+    sucursal_id UUID NOT NULL REFERENCES sucursales(id) ON DELETE CASCADE,
+    fecha_asignacion TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (profesor_id, sucursal_id)
 );
 
 -- 3. Tabla: tecnicas

@@ -1,5 +1,6 @@
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+import pytest
 from fastapi.testclient import TestClient
 from uuid import uuid4
 
@@ -7,6 +8,17 @@ from corpocmente.main import app
 from corpocmente.ui.api.auth_routes import _sign_token
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _suscripcion_activa_por_defecto(request, monkeypatch):
+    """Mantiene activos los tokens de alumno en pruebas funcionales, salvo en pruebas explícitas de bloqueo."""
+    if "pendiente" in request.node.name or "expirada" in request.node.name or "inactiva" in request.node.name:
+        return
+    monkeypatch.setattr(
+        "corpocmente.ui.api.auth_routes.check_student_subscription",
+        lambda _uid: {"estado_suscripcion": "activo", "activo": True, "rol": "alumno"},
+    )
 
 def _auth_headers(role="alumno"):
     user_id = str(uuid4())
@@ -509,6 +521,49 @@ def test_buscar_en_biblioteca_prioriza_pagina_especifica_y_resuelve_pagina(
     assert data["sources"][1]["id"] == "gigante-1"
     assert data["sources"][1]["pagina"] in (42, 62)
     assert data["sources"][1]["media_url"] is None
+
+
+@pytest.mark.parametrize("estado", ["pendiente", "expirado"])
+def test_alumno_con_mensualidad_inactiva_no_puede_acceder_biblioteca(monkeypatch, estado):
+    """Un alumno con Pase de Tatami pendiente o expirado recibe 403 en todos los endpoints de biblioteca."""
+    monkeypatch.setattr(
+        "corpocmente.ui.api.auth_routes.check_student_subscription",
+        lambda _uid: {"estado_suscripcion": estado, "activo": False, "rol": "alumno"},
+    )
+    headers = _auth_headers(role="alumno")
+
+    r_buscar = client.post(
+        "/api/v1/conocimiento/biblioteca/buscar",
+        json={"query": "armbar", "idioma": "es"},
+        headers=headers,
+    )
+    assert r_buscar.status_code == 403
+
+    r_list = client.get("/api/v1/conocimiento/manuales", headers=headers)
+    assert r_list.status_code == 403
+
+    r_manual = client.get("/api/v1/conocimiento/manuales/cualquier.pdf", headers=headers)
+    assert r_manual.status_code == 403
+
+    r_arch = client.get("/api/v1/conocimiento/archivos/cualquier.txt", headers=headers)
+    assert r_arch.status_code == 403
+
+    r_pag = client.get("/api/v1/conocimiento/media/paginas/Manual/pagina_1.jpg", headers=headers)
+    assert r_pag.status_code == 403
+
+    r_teoria = client.get(f"/api/v1/conocimiento/teoria/{uuid4()}", headers=headers)
+    assert r_teoria.status_code == 403
+
+
+def test_profesor_accede_biblioteca_sin_validar_mensualidad_pendiente(monkeypatch):
+    """Profesores y administradores acceden siempre a la biblioteca."""
+    monkeypatch.setattr(
+        "corpocmente.ui.api.auth_routes.check_student_subscription",
+        lambda _uid: {"estado_suscripcion": "pendiente", "activo": False, "rol": "alumno"},
+    )
+    headers = _auth_headers(role="profesor")
+    r_list = client.get("/api/v1/conocimiento/manuales", headers=headers)
+    assert r_list.status_code == 200
 
 
 

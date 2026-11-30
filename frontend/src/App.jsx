@@ -65,10 +65,26 @@ function App() {
       return null;
     }
   });
-  const [originalAdminUser, setOriginalAdminUser] = useState(null); // Para despersonalización
+  const [originalAdminUser, setOriginalAdminUser] = useState(() => {
+    try {
+      const savedAdmin = localStorage.getItem('auth_admin_backup');
+      return savedAdmin ? JSON.parse(savedAdmin) : null;
+    } catch {
+      return null;
+    }
+  }); // Para despersonalización
   const [isLoginOpen, setIsLoginOpen] = useState(false);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [branchCatalogTrigger, setBranchCatalogTrigger] = useState(0);
+
+  const handleGoToBranchCatalog = () => {
+    setIsMobileMenuOpen(false);
+    setIsLoginOpen(false);
+    setIsProfileOpen(false);
+    setAppState('ADMIN_PANEL');
+    setBranchCatalogTrigger((n) => n + 1);
+  };
 
   const isAlumno = user?.rol === 'alumno';
   const isExpired = isAlumno && (
@@ -308,7 +324,16 @@ function App() {
         <div className="impersonation-banner">
           <span>{t('impersonationNotice')} {user?.nombre_completo}.</span>
           <button 
-            onClick={() => { setUser(originalAdminUser); setOriginalAdminUser(null); setAppState('IDLE'); }} 
+            onClick={() => {
+              if (originalAdminUser?.token) {
+                localStorage.setItem('auth_token', originalAdminUser.token);
+                localStorage.setItem('auth_user', JSON.stringify(originalAdminUser));
+              }
+              localStorage.removeItem('auth_admin_backup');
+              setUser(originalAdminUser);
+              setOriginalAdminUser(null);
+              setAppState('ADMIN_PANEL');
+            }} 
             className="impersonation-return-btn"
           >
             {t('returnToAdmin')}
@@ -316,20 +341,29 @@ function App() {
         </div>
       )}
       <header className="header">
-        <div className="brand" onClick={() => setAppState('ADMIN_PANEL')} style={{ cursor: 'pointer' }}>
+        <button
+          type="button"
+          className="brand"
+          onClick={handleGoToBranchCatalog}
+          title={t('branchCatalog')}
+          aria-label={t('branchCatalog')}
+        >
           <img src="/logo.jpeg" alt="Corpo e Mente Logo" className="brand-logo" />
           <span className="brand-text">
             Corpo <span className="brand-accent">e</span> Mente
           </span>
-        </div>
+        </button>
 
         {/* Desktop Navigation Bar */}
         <div className="nav-desktop">
-          {/* Botón de Biblioteca (Pública para usuarios autenticados) */}
+          {/* Botón de Biblioteca (Solo usuarios con Pase de Tatami activo o staff) */}
           {user && (
             <button
               className="btn-secondary"
+              disabled={!isPassActive}
+              title={!isPassActive ? (isExpired ? t('subscriptionExpiredWarning') : t('subscriptionPendingWarning')) : ''}
               onClick={() => {
+                if (!isPassActive) return;
                 if (appState === 'LIBRARY') {
                   setLibraryInitialQuery(null);
                   setAppState('IDLE');
@@ -341,14 +375,17 @@ function App() {
               style={{
                 fontSize: '0.8rem',
                 padding: '0.4rem 0.8rem',
-                borderColor: appState === 'LIBRARY' ? '#ffd43b' : 'rgba(255, 212, 59, 0.6)',
-                color: appState === 'LIBRARY' ? '#ffd43b' : 'white',
-                background: appState === 'LIBRARY' ? 'rgba(255, 212, 59, 0.15)' : 'transparent',
+                borderColor: !isPassActive
+                  ? 'rgba(208, 17, 24, 0.5)'
+                  : (appState === 'LIBRARY' ? '#ffd43b' : 'rgba(255, 212, 59, 0.6)'),
+                color: appState === 'LIBRARY' && isPassActive ? '#ffd43b' : 'white',
+                background: appState === 'LIBRARY' && isPassActive ? 'rgba(255, 212, 59, 0.15)' : 'transparent',
                 fontWeight: 'bold',
-                cursor: 'pointer',
+                cursor: !isPassActive ? 'not-allowed' : 'pointer',
+                opacity: !isPassActive ? 0.55 : 1,
               }}
             >
-              📖 {t('library')}
+              {!isPassActive ? `🔒 ${t('library')}` : `📖 ${t('library')}`}
             </button>
           )}
 
@@ -544,18 +581,25 @@ function App() {
                 <button
                   type="button"
                   className="btn-secondary drawer-nav-btn"
+                  disabled={!isPassActive}
+                  title={!isPassActive ? (isExpired ? t('subscriptionExpiredWarning') : t('subscriptionPendingWarning')) : ''}
                   onClick={() => {
+                    if (!isPassActive) return;
                     setLibraryInitialQuery(null);
                     setAppState('LIBRARY');
                     setIsMobileMenuOpen(false);
                   }}
                   style={{
-                    borderColor: appState === 'LIBRARY' ? '#ffd43b' : 'rgba(255, 212, 59, 0.4)',
-                    color: appState === 'LIBRARY' ? '#ffd43b' : 'white',
-                    background: appState === 'LIBRARY' ? 'rgba(255, 212, 59, 0.15)' : 'rgba(255, 255, 255, 0.05)',
+                    borderColor: !isPassActive
+                      ? 'rgba(208, 17, 24, 0.5)'
+                      : (appState === 'LIBRARY' ? '#ffd43b' : 'rgba(255, 212, 59, 0.4)'),
+                    color: appState === 'LIBRARY' && isPassActive ? '#ffd43b' : 'white',
+                    background: appState === 'LIBRARY' && isPassActive ? 'rgba(255, 212, 59, 0.15)' : 'rgba(255, 255, 255, 0.05)',
+                    cursor: !isPassActive ? 'not-allowed' : 'pointer',
+                    opacity: !isPassActive ? 0.55 : 1,
                   }}
                 >
-                  📖 {t('library')}
+                  {!isPassActive ? `🔒 ${t('library')}` : `📖 ${t('library')}`}
                 </button>
               )}
 
@@ -681,6 +725,7 @@ function App() {
           <AdminSucursales 
             user={user} 
             idioma={idioma}
+            branchCatalogTrigger={branchCatalogTrigger}
             onClose={() => {
               if (user?.rol === 'profesor') {
                 setAppState('PROFESOR_PANEL');
@@ -689,7 +734,15 @@ function App() {
               }
             }} 
             onImpersonate={(newUser, currentAdmin) => { 
-              setOriginalAdminUser(currentAdmin); 
+              const rootAdmin = originalAdminUser || currentAdmin;
+              setOriginalAdminUser(rootAdmin);
+              if (rootAdmin) {
+                localStorage.setItem('auth_admin_backup', JSON.stringify(rootAdmin));
+              }
+              if (newUser?.token) {
+                localStorage.setItem('auth_token', newUser.token);
+                localStorage.setItem('auth_user', JSON.stringify(newUser));
+              }
               setUser(newUser); 
               if (newUser?.idioma_preferido) {
                 handleLanguageChange(newUser.idioma_preferido);
@@ -758,6 +811,10 @@ function App() {
             user={user}
             idioma={idioma}
             onViewTheory={(tecnicaNombre, frameErrorUrl) => {
+              if (!isPassActive) {
+                alert(isExpired ? t('subscriptionExpiredWarning') : t('subscriptionPendingWarning'));
+                return;
+              }
               setLibraryInitialQuery(tecnicaNombre);
               setLibraryInitialImage(frameErrorUrl);
               setAppState('LIBRARY');
@@ -767,28 +824,33 @@ function App() {
       </main>
 
       {/* Modal de Cambio de Rol / Login */}
-      <LoginModal 
-        isOpen={isLoginOpen} 
-        user={user}
-        idioma={idioma}
-        onClose={() => setIsLoginOpen(false)} 
-        onLoginSuccess={(userData) => {
-          if (userData?.token) {
-            localStorage.setItem('auth_token', userData.token);
-            localStorage.setItem('auth_user', JSON.stringify(userData));
-          }
-          setUser(userData);
-          const lang = userData?.idioma_preferido || idioma || localStorage.getItem('app_idioma') || 'es';
-          handleLanguageChange(lang);
-          if (userData.rol === 'profesor') {
-            setAppState('PROFESOR_PANEL');
-          } else if (userData.rol === 'alumno') {
-            setAppState('IDLE');
-          } else if (userData.rol === 'admin') {
-            setAppState('ADMIN_PANEL');
-          }
-        }} 
-      />
+      {isLoginOpen && (
+        <LoginModal 
+          key={`login-${user?.user_id || 'anon'}-${isLoginOpen ? 'open' : 'closed'}`}
+          isOpen={isLoginOpen} 
+          user={user}
+          idioma={idioma}
+          onClose={() => setIsLoginOpen(false)} 
+          onLoginSuccess={(userData) => {
+            localStorage.removeItem('auth_admin_backup');
+            setOriginalAdminUser(null);
+            if (userData?.token) {
+              localStorage.setItem('auth_token', userData.token);
+              localStorage.setItem('auth_user', JSON.stringify(userData));
+            }
+            setUser(userData);
+            const lang = userData?.idioma_preferido || idioma || localStorage.getItem('app_idioma') || 'es';
+            handleLanguageChange(lang);
+            if (userData.rol === 'profesor') {
+              setAppState('PROFESOR_PANEL');
+            } else if (userData.rol === 'alumno') {
+              setAppState('IDLE');
+            } else if (userData.rol === 'admin') {
+              setAppState('ADMIN_PANEL');
+            }
+          }} 
+        />
+      )}
 
       {/* Modal de Perfil de Usuario */}
       {isProfileOpen && (
@@ -806,6 +868,9 @@ function App() {
                 estado_suscripcion: userData?.estado_suscripcion || prev?.estado_suscripcion || 'pendiente',
                 fecha_expiracion: userData?.fecha_expiracion !== undefined ? userData.fecha_expiracion : prev?.fecha_expiracion
               };
+              if (updated?.token) {
+                localStorage.setItem('auth_token', updated.token);
+              }
               localStorage.setItem('auth_user', JSON.stringify(updated));
               return updated;
             });
@@ -816,6 +881,7 @@ function App() {
           onLogout={() => {
             localStorage.removeItem('auth_token');
             localStorage.removeItem('auth_user');
+            localStorage.removeItem('auth_admin_backup');
             setUser(null);
             setOriginalAdminUser(null);
             setIsProfileOpen(false);

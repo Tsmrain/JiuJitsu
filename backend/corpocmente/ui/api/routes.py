@@ -1,4 +1,5 @@
 import base64
+import html
 import io
 import json
 import logging
@@ -16,7 +17,7 @@ from uuid import UUID, uuid4
 from typing import Any, Dict, List, Optional
 import cv2
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status, Header, BackgroundTasks, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 import numpy as np
 import requests
 from pydantic import BaseModel
@@ -121,6 +122,24 @@ VIDEOS_DIR = "/tmp/corpocmente_videos"
 os.makedirs(VIDEOS_DIR, exist_ok=True)
 FRAMES_DIR = "/tmp/corpocmente_frames"
 os.makedirs(FRAMES_DIR, exist_ok=True)
+
+def _validar_video_dominio_o_422(video_path: str) -> dict:
+    """Valida que el video pertenezca a Jiu-Jitsu Brasileño o limpia el archivo y responde 422."""
+    from corpocmente.application.services.jiujitsu_classifier import validar_video_dominio_jiujitsu
+
+    veredicto = validar_video_dominio_jiujitsu(video_path)
+    if not veredicto.get("es_jiujitsu"):
+        if os.path.exists(video_path):
+            try:
+                os.remove(video_path)
+            except OSError:
+                pass
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="The provided video does not appear to be related to Brazilian Jiu-Jitsu or Grappling.",
+        )
+    return veredicto
+
 
 def get_db():
     return PostgrestClient()
@@ -398,15 +417,16 @@ async def analizar_video(
     video_ref_path = None
 
     try:
+        videos_ref = []
         if profesor_id:
             videos_ref = db.rpc("get_video_referencia_by_tecnica_profesor", {
                 "p_tecnica_id": str(tecnica_id),
                 "p_profesor_id": str(profesor_id),
-            })
-        else:
+            }) or []
+        if not videos_ref:
             videos_ref = db.rpc("get_video_referencia_by_tecnica", {
                 "p_tecnica_id": str(tecnica_id)
-            })
+            }) or []
         if videos_ref:
             video_ref_id = videos_ref[0]["id"]
             video_ref_path = videos_ref[0].get("url_video_gcs")
@@ -453,7 +473,7 @@ async def analizar_video(
         except SessionConflictError as e_conf:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e_conf))
     elif video:
-        if not video.filename.endswith(('.mp4', '.avi', '.mov', '.mkv', '.webm')):
+        if not (video.filename or "").lower().endswith(('.mp4', '.avi', '.mov', '.mkv', '.webm')):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Unsupported file format. Must be a video (MP4, AVI, MOV, MKV)."
@@ -462,6 +482,7 @@ async def analizar_video(
         with open(video_path, "wb") as f:
             shutil.copyfileobj(video.file, f)
 
+        _validar_video_dominio_o_422(video_path)
         target_persona_idx = persona_idx if persona_idx is not None else 0
     else:
         raise HTTPException(
@@ -738,28 +759,20 @@ async def validar_spam(video: UploadFile = File(...), authorization: Optional[st
     """
     require_active_subscription(authorization)
 
-    if not video.filename.endswith(('.mp4', '.avi', '.mov', '.mkv', '.webm')):
+    filename_lower = (video.filename or "").lower()
+    if not filename_lower.endswith(('.mp4', '.avi', '.mov', '.mkv', '.webm')):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Unsupported file format."
         )
 
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".mp4") as temp_video:
+    suffix = Path(video.filename or "video.mp4").suffix.lower() or ".mp4"
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_video:
         shutil.copyfileobj(video.file, temp_video)
         temp_video_path = temp_video.name
 
     try:
-        from corpocmente.infrastructure.ai.adapters import YOLOPoseAdapter
-        from corpocmente.infrastructure.ai.local_spam_filter import LocalSpamFilter
-
-        yolo = YOLOPoseAdapter()
-        filtro = LocalSpamFilter(yolo)
-        es_valido = filtro.validar_es_jiujitsu(temp_video_path)
-        if not es_valido:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="The provided video does not appear to be related to Brazilian Jiu-Jitsu or Grappling."
-            )
+        _validar_video_dominio_o_422(temp_video_path)
         return {"status": "ok", "message": "Video is valid."}
     finally:
         if os.path.exists(temp_video_path):
@@ -872,7 +885,7 @@ async def ingerir_archivo_teoria(
             content={"status": "procesando", "job_id": job_id, "nombre": nombre_archivo},
         )
     manual_id = UUID(ruta_manual.stem.split("_imagenes")[0])
-    fuente_url = f"{str(request.base_url).rstrip('/')}/api/v1/conocimiento/archivos/{ruta_manual.name}"
+    fuente_url = f"/api/v1/conocimiento/archivos/{ruta_manual.name}"
 
     texto = ""
     paginas = []
@@ -1320,7 +1333,7 @@ async def descargar_archivo_conocimiento(
     auth_header = authorization or (f"Bearer {token}" if token else None)
     if not auth_header:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
-    require_auth(auth_header)
+    require_active_subscription(auth_header)
     nombre_seguro = os.path.basename(nombre_archivo)
     ruta = MANUALES_DIR / nombre_seguro
     if ruta.parent != MANUALES_DIR or not ruta.is_file():
@@ -1347,6 +1360,213 @@ async def descargar_archivo_conocimiento(
     )
 
 
+def _normalize_conocimiento_url(raw_url: Optional[str]) -> Optional[str]:
+    if not raw_url or not isinstance(raw_url, str):
+        return raw_url
+    cleaned = raw_url.strip()
+    if not cleaned:
+        return cleaned
+    return re.sub(r"^https?://(?:127\.0\.0\.1|localhost)(?::\d+)?", "", cleaned, flags=re.I)
+
+
+@router.get("/conocimiento/archivos/{nombre_archivo}/pagina/{pagina}")
+async def renderizar_pagina_pdf_conocimiento(
+    nombre_archivo: str,
+    pagina: int,
+    fmt: str = "png",
+    authorization: Optional[str] = Header(None),
+    token: Optional[str] = None,
+):
+    """Renderiza una página de un manual PDF como PNG o JPEG (rápido para visor móvil)."""
+    auth_header = authorization or (f"Bearer {token}" if token else None)
+    if not auth_header:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+    require_active_subscription(auth_header)
+
+    safe_name = os.path.basename(nombre_archivo)
+    repo_root = Path(__file__).resolve().parents[4]
+    candidates = [
+        MANUALES_DIR / safe_name,
+        repo_root / "backend" / "storage" / "manuales" / safe_name,
+    ]
+    ruta = next((c for c in candidates if c.exists() and c.is_file()), None)
+    if not ruta or ruta.suffix.lower() != ".pdf":
+        raise HTTPException(status_code=404, detail="Manual PDF no encontrado.")
+
+    fmt_clean = (fmt or "png").strip().lower()
+    use_jpeg = fmt_clean in ("jpg", "jpeg")
+
+    try:
+        import pymupdf
+        doc = pymupdf.open(str(ruta))
+        try:
+            total_pages = len(doc)
+            if total_pages <= 0:
+                raise HTTPException(status_code=404, detail="El PDF no contiene páginas.")
+            page_idx = max(0, min(pagina - 1, total_pages - 1))
+            page = doc[page_idx]
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(1.6, 1.6), alpha=False)
+            if use_jpeg:
+                img_bytes = pix.tobytes("jpg", jpg_quality=85)
+                media_type = "image/jpeg"
+            else:
+                img_bytes = pix.tobytes("png")
+                media_type = "image/png"
+        finally:
+            doc.close()
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"No se pudo renderizar la página PDF: {e}")
+
+    return Response(
+        content=img_bytes,
+        media_type=media_type,
+        headers={
+            "X-Total-Pages": str(total_pages),
+            "X-Current-Page": str(page_idx + 1),
+            "Cache-Control": "private, max-age=3600",
+        },
+    )
+
+
+@router.get("/conocimiento/archivos/{nombre_archivo}/visor", response_class=HTMLResponse)
+async def visor_rapido_pdf_conocimiento(
+    nombre_archivo: str,
+    page: int = 1,
+    title: Optional[str] = None,
+    authorization: Optional[str] = Header(None),
+    token: Optional[str] = None,
+):
+    """Visor HTML instantáneo por página para abrir libros grandes en nueva pestaña sin descargar todo el PDF."""
+    auth_header = authorization or (f"Bearer {token}" if token else None)
+    if not auth_header:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+    require_active_subscription(auth_header)
+
+    safe_name = os.path.basename(nombre_archivo)
+    repo_root = Path(__file__).resolve().parents[4]
+    candidates = [
+        MANUALES_DIR / safe_name,
+        repo_root / "backend" / "storage" / "manuales" / safe_name,
+    ]
+    ruta = next((c for c in candidates if c.exists() and c.is_file()), None)
+    if not ruta or ruta.suffix.lower() != ".pdf":
+        raise HTTPException(status_code=404, detail="Manual PDF no encontrado.")
+
+    try:
+        import pymupdf
+        doc = pymupdf.open(str(ruta))
+        try:
+            total_pages = max(1, len(doc))
+        finally:
+            doc.close()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"No se pudo abrir el manual PDF: {e}")
+
+    initial_page = max(1, min(page, total_pages))
+    encoded_name = quote(safe_name)
+    page_token_q = f"&token={quote(token)}" if token else ""
+    display_title = html.escape((title or safe_name).strip())
+
+    html_doc = f"""<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{display_title}</title>
+  <style>
+    :root {{ color-scheme: dark; }}
+    * {{ box-sizing: border-box; }}
+    body {{ margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #0d1117; color: #f0f6fc; min-height: 100vh; display: flex; flex-direction: column; }}
+    header {{ position: sticky; top: 0; z-index: 10; background: #161b22; border-bottom: 1px solid rgba(255,255,255,.12); padding: 0.6rem 0.85rem; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; }}
+    .title {{ font-weight: 700; color: #ffd43b; font-size: 0.95rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }}
+    .controls {{ display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; }}
+    button {{ background: #21262d; color: #f0f6fc; border: 1px solid rgba(255,255,255,.2); border-radius: 8px; padding: 0.45rem 0.75rem; font-size: 0.88rem; font-weight: 600; cursor: pointer; min-height: 40px; text-decoration: none; display: inline-flex; align-items: center; gap: 0.25rem; }}
+    button:disabled {{ opacity: 0.4; cursor: not-allowed; }}
+    input[type="number"] {{ width: 64px; background: #0d1117; color: #fff; border: 1px solid rgba(255,255,255,.25); border-radius: 8px; padding: 0.35rem 0.45rem; font-size: 0.9rem; text-align: center; min-height: 40px; }}
+    main {{ flex: 1; display: flex; flex-direction: column; align-items: center; padding: 0.75rem; gap: 0.6rem; }}
+    #status {{ font-size: 0.82rem; color: #8b949e; min-height: 1.1rem; }}
+    #page-img {{ max-width: 960px; width: 100%; height: auto; background: #fff; border-radius: 6px; box-shadow: 0 12px 32px rgba(0,0,0,.6); transition: opacity .15s ease; }}
+  </style>
+</head>
+<body>
+  <header>
+    <div class="title">📕 {display_title}</div>
+    <div class="controls">
+      <button type="button" id="prev-btn">◀</button>
+      <input type="number" id="page-input" min="1" max="{total_pages}" value="{initial_page}" aria-label="Página" />
+      <span style="font-size:0.86rem;color:#c9d1d9;">/ {total_pages}</span>
+      <button type="button" id="next-btn">▶</button>
+    </div>
+  </header>
+  <main>
+    <div id="status">Cargando página...</div>
+    <img id="page-img" alt="{display_title}" />
+  </main>
+  <script>
+    (function() {{
+      const total = {total_pages};
+      const baseImg = "/api/v1/conocimiento/archivos/{encoded_name}/pagina/";
+      const tokenSuffix = "{page_token_q}";
+      let current = {initial_page};
+      const m = (window.location.hash || "").match(/page=(\\d+)/i);
+      if (m) {{
+        const h = parseInt(m[1], 10);
+        if (h >= 1 && h <= total) current = h;
+      }}
+      const img = document.getElementById("page-img");
+      const input = document.getElementById("page-input");
+      const prevBtn = document.getElementById("prev-btn");
+      const nextBtn = document.getElementById("next-btn");
+      const status = document.getElementById("status");
+
+      function pageUrl(p) {{
+        return baseImg + p + "?fmt=jpg" + tokenSuffix;
+      }}
+      function render(p) {{
+        current = Math.max(1, Math.min(total, p));
+        input.value = String(current);
+        prevBtn.disabled = current <= 1;
+        nextBtn.disabled = current >= total;
+        status.textContent = "Cargando página " + current + "...";
+        img.style.opacity = "0.55";
+        img.src = pageUrl(current);
+        if (current < total) {{ const preNext = new Image(); preNext.src = pageUrl(current + 1); }}
+        if (current > 1) {{ const prePrev = new Image(); prePrev.src = pageUrl(current - 1); }}
+        try {{
+          const u = new URL(window.location.href);
+          u.searchParams.set("page", String(current));
+          u.hash = "";
+          window.history.replaceState(null, "", u.toString());
+        }} catch (_) {{}}
+      }}
+      img.addEventListener("load", function() {{
+        img.style.opacity = "1";
+        status.textContent = "Página " + current + " de " + total;
+      }});
+      img.addEventListener("error", function() {{
+        img.style.opacity = "1";
+        status.textContent = "No se pudo cargar la página " + current + ".";
+      }});
+      prevBtn.addEventListener("click", function() {{ if (current > 1) render(current - 1); }});
+      nextBtn.addEventListener("click", function() {{ if (current < total) render(current + 1); }});
+      input.addEventListener("change", function() {{
+        const v = parseInt(input.value, 10);
+        if (!isNaN(v)) render(v);
+      }});
+      document.addEventListener("keydown", function(e) {{
+        if (e.key === "ArrowLeft" && current > 1) render(current - 1);
+        if (e.key === "ArrowRight" && current < total) render(current + 1);
+      }});
+      render(current);
+    }})();
+  </script>
+</body>
+</html>"""
+    return HTMLResponse(content=html_doc, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/conocimiento/media/imagenes/{asset_path:path}")
 async def servir_imagen_conocimiento(
     asset_path: str,
@@ -1357,7 +1577,7 @@ async def servir_imagen_conocimiento(
     auth_header = authorization or (f"Bearer {token}" if token else None)
     if not auth_header:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
-    require_auth(auth_header)
+    require_active_subscription(auth_header)
     root = MANUALES_DIR.resolve()
     candidate = (root / asset_path).resolve()
     try:
@@ -1642,7 +1862,7 @@ async def buscar_en_biblioteca(
     Soporta búsqueda por texto y búsqueda visual multimodal si se provee imagen_url.
     Cualquier usuario autenticado con suscripción activa puede buscar.
     """
-    require_auth(authorization)
+    require_active_subscription(authorization)
     from corpocmente.infrastructure.ai.qwen_adapter import QwenEmbeddingAdapter
     from corpocmente.infrastructure.persistence.qdrant_rag_adapter import QdrantRAGAdapter
     from corpocmente.domain.glossary.glossary_service import expandir_query_con_glosario
@@ -1729,8 +1949,8 @@ async def buscar_en_biblioteca(
             "cita": meta["cita"],
             "fuente_nombre": meta["fuente_nombre"],
             "fuente_tipo": item.get("fuente_tipo"),
-            "fuente_url": item.get("fuente_url"),
-            "media_url": item.get("media_url"),
+            "fuente_url": _normalize_conocimiento_url(item.get("fuente_url")),
+            "media_url": _normalize_conocimiento_url(item.get("media_url")),
             "pagina": meta["pagina"],
             "score": item.get("score"),
             "contenido_texto": item.get("contenido_texto"),
@@ -1784,7 +2004,7 @@ async def listar_manuales_pdf(
     auth_header = authorization or (f"Bearer {token}" if token else None)
     if not auth_header:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
-    require_auth(auth_header)
+    require_active_subscription(auth_header)
 
     from urllib.parse import urlparse
     from corpocmente.infrastructure.persistence.postgrest_client import PostgrestClient
@@ -1902,7 +2122,7 @@ async def servir_manual_pdf(
     auth_header = authorization or (f"Bearer {token}" if token else None)
     if not auth_header:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
-    require_auth(auth_header)
+    require_active_subscription(auth_header)
 
     safe_name = os.path.basename(filename)
     repo_root = Path(__file__).resolve().parents[4]
@@ -2035,7 +2255,7 @@ async def servir_pagina_manual(
     auth_header = authorization or (f"Bearer {token}" if token else None)
     if not auth_header:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
-    require_auth(auth_header)
+    require_active_subscription(auth_header)
     root = PDF_PAGE_IMAGES_DIR.resolve()
     candidate = (root / asset_path).resolve()
     try:
@@ -2074,10 +2294,10 @@ async def listar_teoria(
     """
     Endpoint HTTP: Lista los chunks de teoría de una técnica.
 
-    - Cualquier usuario autenticado puede ver el material de una técnica.
+    - Requiere Pase de Tatami activo para alumnos (profesores/admin pasan directo).
     - Con ?solo_mios=true, un profesor ve únicamente sus propios aportes.
     """
-    caller = require_auth(authorization)
+    caller = require_active_subscription(authorization)
 
     profesor_id = caller.get("uid") if solo_mios else None
 
@@ -2432,7 +2652,7 @@ async def obtener_primer_frame(
     """
     require_auth(authorization)
 
-    if not video.filename.lower().endswith(('.mp4', '.avi', '.mov', '.mkv')):
+    if not (video.filename or "").lower().endswith(('.mp4', '.avi', '.mov', '.mkv', '.webm')):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Unsupported file format. Must be a video (MP4, AVI, MOV, MKV)."
@@ -2443,6 +2663,8 @@ async def obtener_primer_frame(
 
     with open(video_path, "wb") as f:
         shutil.copyfileobj(video.file, f)
+
+    _validar_video_dominio_o_422(video_path)
 
     yolo = get_yolo_pose_model()
     target_frames = [0, 15, 30, 45, 60]

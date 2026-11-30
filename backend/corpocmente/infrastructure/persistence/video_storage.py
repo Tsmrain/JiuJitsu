@@ -182,6 +182,25 @@ def resolver_video_estatico(
                 except Exception as exc:
                     logger.warning("Error restaurando backup %s: %s", backup, exc)
 
+        if db is not None and tecnica_id and not raw_path:
+            try:
+                rows = db.rpc("get_video_referencia_by_tecnica", {"p_tecnica_id": str(tecnica_id)}) or []
+                for row in rows:
+                    cand_path = row.get("url_video_gcs")
+                    if cand_path:
+                        resolved = resolver_video_estatico(
+                            cand_path,
+                            es_referencia=True,
+                            tecnica_id=tecnica_id,
+                            tecnica_nombre=tecnica_nombre,
+                            profesor_id=row.get("profesor_id") or profesor_id,
+                            db=None,
+                        )
+                        if resolved:
+                            return resolved
+            except Exception as exc:
+                logger.debug("Fallback get_video_referencia_by_tecnica falló: %s", exc)
+
         src_root = _buscar_video_en_raiz(raw_path, tecnica_id=tecnica_id, tecnica_nombre=tecnica_nombre)
         if src_root is not None:
             repaired_path = persistir_video_referencia(str(src_root))

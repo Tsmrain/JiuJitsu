@@ -95,35 +95,42 @@ async def listar_tecnicas(profesor_id: Optional[UUID] = None):
     for t in tecnicas_map.values():
         tiene_video = t["tiene_patron"]
         video_url = None
+        videos_candidatos = list(reversed(t["videos"]))
         if profesor_id:
-            videos_profesor = [v for v in t["videos"] if str(v["profesor_id"]) == str(profesor_id)]
-            # Puede haber referencias históricas duplicadas. Usa el último archivo
-            # que realmente exista (o pueda auto-curarse), no un registro de prueba vacío.
-            for v in reversed(videos_profesor):
-                resolved_url = resolver_video_estatico(
-                    v.get("url"),
-                    es_referencia=True,
-                    tecnica_id=t["id"],
-                    tecnica_nombre=t["nombre"],
-                    profesor_id=profesor_id,
-                    db=db,
-                )
-                if resolved_url:
-                    tiene_video = True
-                    video_url = resolved_url
-                    break
-            if not video_url and t["tiene_patron"] and not videos_profesor:
-                resolved_url = resolver_video_estatico(
-                    None,
-                    es_referencia=True,
-                    tecnica_id=t["id"],
-                    tecnica_nombre=t["nombre"],
-                    profesor_id=profesor_id,
-                    db=db,
-                )
-                if resolved_url:
-                    tiene_video = True
-                    video_url = resolved_url
+            videos_profesor = [v for v in videos_candidatos if str(v["profesor_id"]) == str(profesor_id)]
+            videos_otros = [v for v in videos_candidatos if str(v["profesor_id"]) != str(profesor_id)]
+            ordered_videos = videos_profesor + videos_otros
+        else:
+            ordered_videos = videos_candidatos
+
+        # Puede haber referencias históricas duplicadas o subidas por otro profesor del catálogo.
+        # Prioriza las del profesor actual y luego las de cualquier otro profesor que sí existan en disco.
+        for v in ordered_videos:
+            resolved_url = resolver_video_estatico(
+                v.get("url"),
+                es_referencia=True,
+                tecnica_id=t["id"],
+                tecnica_nombre=t["nombre"],
+                profesor_id=v.get("profesor_id") or profesor_id,
+                db=db,
+            )
+            if resolved_url:
+                tiene_video = True
+                video_url = resolved_url
+                break
+
+        if not video_url and t["tiene_patron"]:
+            resolved_url = resolver_video_estatico(
+                None,
+                es_referencia=True,
+                tecnica_id=t["id"],
+                tecnica_nombre=t["nombre"],
+                profesor_id=profesor_id,
+                db=db,
+            )
+            if resolved_url:
+                tiene_video = True
+                video_url = resolved_url
 
         resultados.append(TecnicaResponse(
             id=UUID(t["id"]),

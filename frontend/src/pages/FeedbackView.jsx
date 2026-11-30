@@ -44,9 +44,10 @@ export default function FeedbackView({ user, result, tecnica, onReset, idioma })
   const defaultCoach = t('coach');
   const rawProfesor = result.video_referencia_profesor_nombre || tecnica?.profesorRef || defaultCoach;
   const lang = (idioma || 'es').toLowerCase();
-  const profesorNombre = lang === 'en'
-    ? rawProfesor.replace(/Mestre|Profesor/gi, 'Coach')
-    : (lang === 'pt' ? rawProfesor.replace(/Profesor|Coach/gi, 'Mestre') : rawProfesor.replace(/Mestre|Coach/gi, 'Profesor'));
+  const isGenericCoachLabel = /^(Mestre|Profesor|Coach)$/i.test(String(rawProfesor).trim());
+  const profesorNombre = isGenericCoachLabel
+    ? defaultCoach
+    : rawProfesor;
 
   const feedbackSummary = result.feedback_summary || (result.feedback ? result.feedback.split('.')[0].trim() : t('aiTechnicalAnalysis'));
   const feedbackText = result.feedback || '';

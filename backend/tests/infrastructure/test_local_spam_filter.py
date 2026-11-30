@@ -67,3 +67,48 @@ def test_guard_rechaza_evidencia_insuficiente():
             cap.read.return_value = (True, np.zeros((100,100,3)))
             m.return_value = cap
             assert f.validar_es_jiujitsu("/fake.mp4") is False
+
+
+def test_validar_video_dominio_jiujitsu_rechaza_con_vlm_y_cachea(tmp_path):
+    """validar_video_dominio_jiujitsu usa Qwen3-VL como juez visual primario y cachea por SHA-256."""
+    from corpocmente.application.services import jiujitsu_classifier as jc
+
+    video_fake = tmp_path / "ballet_test.mov"
+    video_fake.write_bytes(b"fake mov bytes for domain cache test")
+    jc._DOMAIN_CACHE.clear()
+
+    with patch("corpocmente.infrastructure.ai.local_vlm_adapter.LocalVLMAdapter", return_value=MagicMock()), \
+         patch.object(jc, "clasificar_video_jiujitsu", return_value={"es_jiujitsu": False, "score": 0.0, "frames_si": 0, "frames_total": 6}) as mock_clf:
+        res1 = jc.validar_video_dominio_jiujitsu(video_fake)
+        res2 = jc.validar_video_dominio_jiujitsu(video_fake)
+
+    assert res1["es_jiujitsu"] is False
+    assert res1["metodo"] == "qwen3_vl"
+    assert res2 == res1
+    mock_clf.assert_called_once()
+
+
+def test_primer_frame_y_validar_spam_rechazan_video_no_jiujitsu_con_422():
+    """Tanto /evaluaciones/validar-spam como /evaluaciones/primer-frame rechazan videos no BJJ con 422."""
+    from fastapi.testclient import TestClient
+    from corpocmente.main import app
+    from corpocmente.ui.api.auth_routes import _sign_token
+
+    client = TestClient(app)
+    token = _sign_token({"uid": "00000000-0000-0000-0000-000000000001", "role": "profesor", "email": "p@test.com", "sucursal_id": "00000000-0000-0000-0000-000000000001"})
+    headers = {"Authorization": f"Bearer {token}"}
+
+    with patch("corpocmente.application.services.jiujitsu_classifier.validar_video_dominio_jiujitsu", return_value={"es_jiujitsu": False, "metodo": "qwen3_vl", "score": 0.0}):
+        r_spam = client.post(
+            "/api/v1/evaluaciones/validar-spam",
+            headers=headers,
+            files={"video": ("Bailarina de Ballet.mov", b"video bytes", "video/quicktime")},
+        )
+        assert r_spam.status_code == 422
+
+        r_pf = client.post(
+            "/api/v1/evaluaciones/primer-frame",
+            headers=headers,
+            files={"video": ("Bailarina de Ballet.mov", b"video bytes", "video/quicktime")},
+        )
+        assert r_pf.status_code == 422

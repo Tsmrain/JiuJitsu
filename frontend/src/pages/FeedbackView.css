@@ -67,6 +67,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.75rem;
   margin-bottom: 0.75rem;
 }
 
@@ -81,6 +83,8 @@
   margin: 0;
   font-size: 0.95rem;
   color: var(--text-primary);
+  word-break: normal;
+  overflow-wrap: break-word;
 }
 
 .media-wrapper {

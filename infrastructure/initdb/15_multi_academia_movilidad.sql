@@ -123,6 +123,7 @@ BEGIN
     LEFT JOIN usuarios u_prof ON u_prof.id = vr.profesor_id
     LEFT JOIN sucursales s ON s.id = e.sucursal_id
     WHERE e.alumno_id = p_alumno_id
+      AND COALESCE(e.estado, '') NOT IN ('cancelado', 'procesando', 'en_progreso_worker')
     ORDER BY e.fecha_evaluacion DESC;
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;

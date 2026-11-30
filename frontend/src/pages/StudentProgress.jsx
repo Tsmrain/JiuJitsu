@@ -244,9 +244,9 @@ export default function StudentProgress({ user, idioma, onViewTheory }) {
           const videoAlumno = resolveVideoUrl(item.url_video_alumno || item.video_alumno_url);
           const videoProfesor = resolveVideoUrl(item.video_referencia_url);
           const rawCoach = item.video_referencia_profesor_nombre || t('coach');
-          const coachNombre = lang === 'en'
-            ? rawCoach.replace(/Mestre|Profesor/gi, 'Coach')
-            : (lang === 'pt' ? rawCoach.replace(/Profesor|Coach/gi, 'Mestre') : rawCoach.replace(/Mestre|Coach/gi, 'Profesor'));
+          const coachNombre = /^(Mestre|Profesor|Coach)$/i.test(String(rawCoach).trim())
+            ? t('coach')
+            : rawCoach;
 
           return (
             <article key={item.id} className="glass-panel" style={{ padding: '1.25rem', borderRadius: 12, boxSizing: 'border-box' }}>

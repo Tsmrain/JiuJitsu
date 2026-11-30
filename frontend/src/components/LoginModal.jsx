@@ -12,7 +12,7 @@ export default function LoginModal({ isOpen, user, onClose, onLoginSuccess, idio
   const [showLoginPassword, setShowLoginPassword] = useState(false);
 
   // Signup form state (restringido estrictamente a alumno en registro público)
-  const [signupNombre, setSignupNombre] = useState('');
+  const [signupEmail, setSignupEmail] = useState('');
   const [signupUsername, setSignupUsername] = useState('');
   const [signupPassword, setSignupPassword] = useState('');
   const [showSignupPassword, setShowSignupPassword] = useState(false);
@@ -24,15 +24,29 @@ export default function LoginModal({ isOpen, user, onClose, onLoginSuccess, idio
 
   const isInvalidUsernameFormat = signupUsername.length > 0 && !/^[a-zA-Z0-9_]+$/.test(signupUsername);
 
+  const resetModalState = () => {
+    setTab('login');
+    setLoginUserOrEmail('');
+    setLoginPassword('');
+    setShowLoginPassword(false);
+    setSignupEmail('');
+    setSignupUsername('');
+    setSignupPassword('');
+    setShowSignupPassword(false);
+    setErrorMsg('');
+  };
+
   useEffect(() => {
+    resetModalState();
     if (isOpen) {
-      // Load branches for signup form
+      // Load branches for signup form (prefer branches that have >= 1 instructor)
       fetch(`${API_BASE}/api/v1/sucursales`)
         .then(res => res.json())
         .then(data => {
           if (Array.isArray(data)) {
             setSucursales(data);
-            if (data.length > 0) setSignupSucursalId(data[0].id);
+            const firstAvailable = data.find(s => (s.profesores_count ?? 0) > 0);
+            setSignupSucursalId(firstAvailable ? firstAvailable.id : '');
           }
         })
         .catch(err => console.error("Error loading branches:", err));
@@ -70,6 +84,7 @@ export default function LoginModal({ isOpen, user, onClose, onLoginSuccess, idio
         ...userData,
         idioma_preferido: targetIdioma
       });
+      resetModalState();
       onClose();
     } catch (err) {
       console.error("Error connecting to Auth API:", err);
@@ -79,6 +94,10 @@ export default function LoginModal({ isOpen, user, onClose, onLoginSuccess, idio
       setLoading(false);
     }
   };
+
+  const selectedBranchObj = sucursales.find(s => s.id === signupSucursalId);
+  const availableSignupBranches = sucursales.filter(s => (s.profesores_count ?? 0) > 0);
+  const canSignupInSelectedBranch = Boolean(selectedBranchObj && (selectedBranchObj.profesores_count ?? 0) > 0);
 
   const handleSignupSubmit = async (e) => {
     e.preventDefault();
@@ -91,13 +110,19 @@ export default function LoginModal({ isOpen, user, onClose, onLoginSuccess, idio
       return;
     }
 
+    if (!canSignupInSelectedBranch) {
+      setErrorMsg(t('branchWithoutInstructorsError'));
+      setLoading(false);
+      return;
+    }
+
     try {
       const response = await fetch(`${API_BASE}/api/v1/auth/signup`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          nombre_completo: signupNombre,
-          username: signupUsername,
+          email: signupEmail.trim().toLowerCase(),
+          username: signupUsername.trim(),
           password: signupPassword,
           rol: 'alumno',
           sucursal_id: signupSucursalId || null,
@@ -117,6 +142,7 @@ export default function LoginModal({ isOpen, user, onClose, onLoginSuccess, idio
         ...userData,
         idioma_preferido: targetIdioma
       });
+      resetModalState();
       onClose();
     } catch (err) {
       console.error("Error registering account:", err);
@@ -188,13 +214,15 @@ export default function LoginModal({ isOpen, user, onClose, onLoginSuccess, idio
 
         {/* Login Form */}
         {tab === 'login' && (
-          <form onSubmit={handleLoginSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+          <form onSubmit={handleLoginSubmit} autoComplete="off" style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             <div>
               <label style={{ display: 'block', fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '0.3rem' }}>
                 {t('usernameOrEmail')}
               </label>
               <input 
                 type="text" required 
+                name="corpocmente_login_user"
+                autoComplete="off"
                 data-testid="login-username-input"
                 value={loginUserOrEmail} 
                 onChange={e => setLoginUserOrEmail(e.target.value)}
@@ -211,6 +239,8 @@ export default function LoginModal({ isOpen, user, onClose, onLoginSuccess, idio
                 <input 
                   type={showLoginPassword ? "text" : "password"} 
                   required 
+                  name="corpocmente_login_pass"
+                  autoComplete="new-password"
                   data-testid="login-password-input"
                   value={loginPassword} 
                   onChange={e => setLoginPassword(e.target.value)}
@@ -267,15 +297,21 @@ export default function LoginModal({ isOpen, user, onClose, onLoginSuccess, idio
 
         {/* Signup Form */}
         {tab === 'signup' && (
-          <form onSubmit={handleSignupSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+          <form onSubmit={handleSignupSubmit} autoComplete="off" style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
             <div>
               <label style={{ display: 'block', fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '0.2rem' }}>
-                {t('fullName')}
+                {t('emailAddress')}
               </label>
               <input 
-                type="text" required value={signupNombre} onChange={e => setSignupNombre(e.target.value)}
-                placeholder="e.g. John Doe"
-                style={{ width: '100%', padding: '0.65rem', borderRadius: '8px', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.2)', color: 'white' }}
+                type="email"
+                required
+                name="corpocmente_signup_email"
+                autoComplete="off"
+                data-testid="signup-email-input"
+                value={signupEmail}
+                onChange={e => setSignupEmail(e.target.value)}
+                placeholder="ejemplo@correo.com"
+                style={{ width: '100%', padding: '0.65rem', borderRadius: '8px', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.2)', color: 'white', boxSizing: 'border-box' }}
               />
             </div>
 
@@ -361,19 +397,6 @@ export default function LoginModal({ isOpen, user, onClose, onLoginSuccess, idio
               </div>
             </div>
 
-            <div style={{
-              padding: '0.55rem 0.75rem',
-              borderRadius: '8px',
-              background: 'rgba(208, 17, 24, 0.1)',
-              border: '1px solid rgba(208, 17, 24, 0.25)',
-              color: '#e6edf3',
-              fontSize: '0.8rem',
-              textAlign: 'center',
-              fontWeight: 600,
-            }}>
-              🥋 {t('createStudentAccount')}
-            </div>
-
             <div>
               <label style={{ display: 'block', fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '0.2rem' }}>
                 {t('branchAcademy')}
@@ -381,19 +404,31 @@ export default function LoginModal({ isOpen, user, onClose, onLoginSuccess, idio
               <select
                 value={signupSucursalId}
                 onChange={e => setSignupSucursalId(e.target.value)}
+                required
                 style={{ width: '100%', padding: '0.65rem', borderRadius: '8px', background: '#1e1e2d', border: '1px solid rgba(255,255,255,0.2)', color: 'white' }}
               >
-                {sucursales.map(s => (
-                  <option key={s.id} value={s.id}>
-                    {s.nombre} ({s.ciudad}, {s.pais})
-                  </option>
-                ))}
+                {availableSignupBranches.length === 0 && (
+                  <option value="">{t('noBranchesWithInstructors')}</option>
+                )}
+                {sucursales.map(s => {
+                  const hasProfs = (s.profesores_count ?? 0) > 0;
+                  return (
+                    <option key={s.id} value={s.id} disabled={!hasProfs}>
+                      {s.nombre} ({s.ciudad}, {s.pais}){!hasProfs ? ` — ${t('noInstructorsLabel')}` : ''}
+                    </option>
+                  );
+                })}
               </select>
+              {availableSignupBranches.length === 0 && (
+                <span style={{ display: 'block', fontSize: '0.75rem', color: '#ff8787', marginTop: '0.3rem' }}>
+                  {t('branchWithoutInstructorsError')}
+                </span>
+              )}
             </div>
 
             <button 
               type="submit" 
-              disabled={loading || isInvalidUsernameFormat}
+              disabled={loading || isInvalidUsernameFormat || !canSignupInSelectedBranch}
               data-testid="signup-submit-btn"
               className="btn btn-primary" 
               style={{ 
@@ -404,8 +439,8 @@ export default function LoginModal({ isOpen, user, onClose, onLoginSuccess, idio
                 display: 'flex', 
                 alignItems: 'center', 
                 justifyContent: 'center',
-                opacity: (loading || isInvalidUsernameFormat) ? 0.6 : 1,
-                cursor: (loading || isInvalidUsernameFormat) ? 'not-allowed' : 'pointer'
+                opacity: (loading || isInvalidUsernameFormat || !canSignupInSelectedBranch) ? 0.6 : 1,
+                cursor: (loading || isInvalidUsernameFormat || !canSignupInSelectedBranch) ? 'not-allowed' : 'pointer'
               }}
             >
               {loading ? t('creatingAccount') : t('createStudentAccount')}

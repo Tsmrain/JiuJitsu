@@ -7,26 +7,30 @@ left to right direction
 skinparam rectangleBackgroundColor #F7FAFC
 skinparam rectangleBorderColor #2B6CB0
 
-package "Inversión Inicial (CAPEX)" as CAPEX #FFF5F5 {
-  [Hardware Local: MacBook Air M5\n24 GB RAM Unificada (USD 1,499)]
-  [Software Open Source e IA Local\n(FastAPI, Postgres, Qdrant, YOLO, Qwen: USD 0)]
+title Diagrama económico crudo: Nube 48 GB VRAM vs. Transición Local (TC: 12.03 Bs/USD — 03/12/2026)
+
+package "Fase 1: Despliegue Inicial en Nube (AWS g6e.xlarge · 48 GB VRAM)" as CLOUD #FFF5F5 {
+  [Cómputo GPU L40S 48 GB (24/7)\n$1,358.53 USD / mes] as CMP
+  [Repositorios Persistentes\nEBS SSD 100 GB ($8.00) + S3 100 GB ($2.30)\n+ Snapshots ($5.00) = $15.30 USD / mes] as STO
+  [Red Sin Capas Gratuitas\nIP Estática ($3.65) + Dominio ($1.25)\n+ Egress 150 GB ($13.50) + Ingress ($0) = $18.40 / mes] as NET
 }
 
-package "Costo Operativo Mensual (OPEX)" as OPEX {
-  [Estación Local: Energía CRE + Mantenimiento\n(~USD 17 / mes)] as OP_LOC
-  [Alternativa Nube Evitada: AWS EC2 + RDS\n(~USD 414.66 / mes)] as OP_CLD #FFF5F5
+package "Escala Base Sede (50 Alumnos × Bs 350)" as ING #F0FFF4 {
+  [Facturación Bruta Total Sede\nBs 17,500 / mes ($1,454.70 USD)] as REV
+  [Retención Incremental (+4 alum. × Bs 350)\n+$116.38 USD / mes en caja] as RET
+  [Ahorro Operativo Docente (12 h/mes)\n+$144.00 USD / mes (no monetario)] as DOC
 }
 
-package "Retorno Mensual Conservador" as RET #F0FFF4 {
-  [Retención / Captación (+4 alumnos)\n+USD 180 / mes]
-  [Ahorro Tiempo Docente (12 h/mes)\n+USD 144 / mes]
-  [Ahorro Nube Evitada\n(+USD 397.66 / mes no desembolsados)]
+rectangle "Resultado Crudo Nube 48 GB (1 Sede)\nOPEX Total: $1,392.23 / mes (Bs 16,748.53)\nPeso sobre facturación: 95.7 %\nFlujo Caja Real (+4 alum.): -$1,275.85 / mes\nEquilibrio 1 sede: 47.9 alumnos nuevos/mes\nViable solo en >= 5 sedes o piloto corto" as RES_CLD #FED7D7
+
+package "Fase 2: Transición Planificada a Servidor Local IA" as LOCAL #E6FFFA {
+  [Compra Hardware Local Propio\nCAPEX único: $1,499 – $2,400 USD\n(Equivale a 1.1 – 1.7 meses de AWS)] as HW_LOC
+  [OPEX Local (Energía CRE + Respaldo)\n~$17.00 / mes (-98.8 % vs. Nube)\nFlujo Caja Real (+4 alum.): +$99.38 / mes] as OP_LOC
 }
 
-rectangle "Resultado Financiero Conservador\nBeneficio Neto: USD 307 / mes\nPayback: 4.88 meses (Directo)\nROI 12 meses: +145.76%\nROI 24 meses: +391.53%" as RES #E6FFFA
-
-CAPEX --> RES
-OP_LOC --> RES
-OP_CLD ..> RET : costo evitado
-RET --> RES
+CMP --> RES_CLD
+STO --> RES_CLD
+NET --> RES_CLD
+RET --> RES_CLD
+RES_CLD ..> LOCAL : Migración gradual tras\nvalidación / escala
 @enduml

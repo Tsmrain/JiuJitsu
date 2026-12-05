@@ -1,33 +1,51 @@
 flowchart TB
-    classDef comp fill:#FFFFFF,stroke:#4A5568,color:#1A202C,stroke-width:1.5px
-    classDef ext fill:#F0FFF4,stroke:#2F855A,color:#22543D,stroke-width:2px
-    classDef db fill:#FFF5F5,stroke:#C53030,color:#742A2A,stroke-width:2px
+    classDef dev fill:#F7FAFC,stroke:#2B6CB0,color:#1A202C,stroke-width:1.5px
+    classDef env fill:#FFFFFF,stroke:#4A5568,color:#1A202C,stroke-width:1px
+    classDef db fill:#FFF5F5,stroke:#C53030,color:#742A2A,stroke-width:1.5px
 
-    subgraph N_Cliente["Dispositivo del Usuario (Celular / Computadora)"]
-        C_Web["Portal Web de la Academia"]:::comp
-    end
-
-    subgraph N_Externos["Servicios de Apoyo Externos"]
-        E_Acceso["Canal Seguro de Acceso Remoto"]:::ext
-        E_Mapas["Servicio Cartográfico de Ubicación"]:::ext
-    end
-
-    subgraph N_Academia["Estación Local en la Academia"]
-        S_Portal["Atención de Solicitudes del Portal"]:::comp
-        S_Reglas["Coordinación de Reglas de Negocio"]:::comp
-        S_MotorIA["Evaluación Postural y Asistencia Técnica"]:::comp
-        subgraph N_Repos["Resguardo Privado en Sede"]
-            R_Datos["Registro Académico, Sedes y Mensualidades"]:::db
-            R_Conoc["Acervo de Patrones, Manuales y Notas"]:::db
-            R_Media["Archivo de Videos Modelo y Documentos"]:::db
+    subgraph N_Cliente["«device» Dispositivo del Usuario (Móvil / Tablet / PC)"]
+        subgraph E_Nav["«execution environment» Navegador Web"]
+            A_SPA["«artifact» portal-corpomente.js (React 19 + Leaflet.js)"]:::env
         end
     end
 
-    C_Web -->|"conexión segura"| E_Acceso
-    C_Web -->|"consulta de mapas"| E_Mapas
-    E_Acceso --> S_Portal
-    S_Portal --> S_Reglas
-    S_Reglas --> S_MotorIA
-    S_Reglas --> R_Datos
-    S_MotorIA --> R_Conoc
-    S_Reglas --> R_Media
+    subgraph N_Ext["«device» Servicios Externos de Internet"]
+        E_OSM["«execution environment» OpenStreetMap / Nominatim"]:::env
+    end
+
+    subgraph N_Web["«device» Servidor Web y Datos (AWS EC2 t3.medium · Linux)"]
+        E_Nginx["«execution environment» Nginx + TLS (nginx.conf)"]:::env
+        E_Py["«execution environment» Python 3.12 / Uvicorn (corpocmente-api)"]:::env
+        subgraph E_Docker["«execution environment» Docker Engine"]
+            C_Prst["«artifact» postgrest"]:::env
+            C_PG["«artifact» corpocmente_db (PostgreSQL 16 + RLS)"]:::db
+            C_QD["«artifact» qdrant_engine (Embeddings)"]:::db
+        end
+    end
+
+    subgraph N_GPU["«device» Nodo GPU Bajo Demanda (AWS EC2 g6e.xlarge · L40S 48 GB)"]
+        subgraph E_CUDA["«execution environment» Linux + CUDA + PyTorch / Transformers"]
+            A_YOLO["«artifact» pipeline-biomecanico.py (YOLOv26 + DTW)"]:::env
+            A_VLM["«artifact» motor-rag-vlm.py (Qwen3-VL 2B/4B)"]:::env
+        end
+    end
+
+    subgraph N_Sto["«device» Almacenamiento Persistente en la Nube"]
+        R_EBS["«execution environment» EBS gp3: BD, Embeddings y Pesos IA"]:::db
+        R_S3["«execution environment» Amazon S3: Videos y Manuales"]:::db
+        R_Snap["«execution environment» EBS Snapshots: Copias Incrementales"]:::db
+    end
+
+    E_Nav -->|"«HTTPS»"| E_OSM
+    E_Nav -->|"«HTTPS / TLS»"| E_Nginx
+    E_Nginx -->|"«HTTP»"| E_Py
+    E_Py -->|"«REST / JWT»"| C_Prst
+    C_Prst -->|"«TCP/IP»"| C_PG
+    E_Py -->|"«HTTP / gRPC»"| C_QD
+    E_Py -.->|"«AWS SDK / HTTPS»"| E_CUDA
+    C_PG -->|"«I/O Bloque»"| R_EBS
+    C_QD -->|"«I/O Bloque»"| R_EBS
+    E_CUDA -->|"«I/O Bloque»"| R_EBS
+    E_Py -->|"«S3 API (HTTPS)»"| R_S3
+    E_CUDA -->|"«S3 API (HTTPS)»"| R_S3
+    R_EBS -.->|"«Snapshot»"| R_Snap

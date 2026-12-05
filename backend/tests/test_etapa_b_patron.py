@@ -378,5 +378,11 @@ def test_registro_patron_con_session_id_exitoso(tmp_path):
         )
         assert res.status_code == 201
         assert res.json()["total_frames"] == 8
-        # Verificar que a extraer_secuencia se le pasó persona_idx_inicial=1
-        mock_ext.assert_called_once_with(fake_video, persona_idx_inicial=1)
+        assert res.json()["rol_objetivo"] == "abajo"
+        # Verificar que extraer_secuencia recibió persona_idx_inicial=1, target_bbox y target_frame_idx
+        mock_ext.assert_called_once_with(
+            fake_video,
+            persona_idx_inicial=1,
+            target_bbox=[20, 20, 50, 50],
+            target_frame_idx=0,
+        )

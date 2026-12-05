@@ -2,67 +2,85 @@
 skinparam shadowing false
 skinparam dpi 135
 skinparam defaultFontName Arial
-skinparam roundcorner 8
+skinparam roundcorner 6
 skinparam nodeBackgroundColor #F7FAFC
 skinparam nodeBorderColor #2B6CB0
+skinparam artifactBackgroundColor #FFFFFF
+skinparam artifactBorderColor #4A5568
 skinparam databaseBackgroundColor #FFF5F5
 skinparam databaseBorderColor #C53030
-skinparam cloudBackgroundColor #F0FFF4
-skinparam cloudBorderColor #2F855A
 
-node "Dispositivo del Usuario\n(Celular / Tablet / PC)" as CLIENTE {
-  artifact "Navegador Web\n(React 19 SPA + Leaflet.js)" as SPA
-}
+actor Alumno
+actor Profesor
+actor "Dueño" as Dueno
 
-cloud "Servicios Externos de Internet" as EXT {
-  node "Cloudflare Zero Trust Edge" as CF {
-    [HTTPS *.trycloudflare.com\nLimite 100 MB]
-  }
-  node "OpenStreetMap / Nominatim" as OSM {
-    [Cartografía y Geocodificación Inversa]
+node "Dispositivo del Usuario\n(Móvil / Tablet / PC)" as CLIENTE <<device>> {
+  node "Navegador Web" as BROWSER <<execution environment>> {
+    artifact "portal-corpomente.js\n(React 19 SPA + Leaflet.js)" as SPA
   }
 }
 
-node "Servidor Local On-Premise\n(MacBook Air Apple Silicon M5 - 24 GB RAM Unificada)" as MAC {
-  node "Túnel Seguro" {
-    [cloudflared\n(Túnel Saliente sin Port Forwarding)] as CFD
-  }
-
-  node "Frontend y Reverse Proxy\n(Node / Vite 5.4 - Puerto 5173)" as VITE {
-    [Vite Proxy /allowedHosts\nEnruta /api, /static, /health] as VPROXY
-  }
-
-  node "Backend e IA Local\n(Python 3.12 / FastAPI + Uvicorn - Puerto 8000)" as BACK {
-    [API REST FastAPI\n(Rate Limit, JWT HS256, Casos de Uso)] as FAPI
-    [Motor Visión GPU (PyTorch MPS)\nYOLOv26-pose + depth + seg + ViCoS] as MPS
-    [Motor RAG y VLM (Apple MLX)\nQwen3-VL Embedding 2B + Reranker 2B + Instruct 4B] as MLX
-  }
-
-  folder "Almacenamiento Local APFS" as DISCO {
-    [CORPOCMENTE_DATA_DIR\n(Videos Patrón, Manuales, Láminas)] as DDATA
-    [Modelos (.pt, MLX) y\nVideos Temporales (/tmp)] as DMOD
-  }
-
-  node "Contenedores Docker\n(infrastructure/docker-compose.yml)" as DOCKER {
-    [corpocmente_postgrest\n(PostgREST - Puertos 3000/3001)] as PRST
-    database "corpocmente_postgres\n(PostgreSQL 16 + RLS + pgcrypto\nPuerto 5432)" as PG
-    database "corpocmente_qdrant\n(Qdrant Vector DB\nPuertos 6333/6334)" as QD
+node "Servicios Externos de Internet" as EXT <<device>> {
+  node "Servidor Cartográfico\n(OpenStreetMap / Nominatim)" as OSM <<execution environment>> {
+    artifact "API Mapas y Geocodificación" as OSM_ART
   }
 }
 
-SPA --> CF : HTTPS / TLS
-SPA --> OSM : HTTPS Tiles / Geocode
-CF --> CFD : Túnel Cifrado Saliente
-CFD --> VPROXY : HTTP 127.0.0.1:5173
-VPROXY --> FAPI : HTTP Proxy 127.0.0.1:8000
+node "Servidor Web y Datos\n(AWS EC2 t3.medium · Linux)" as WEB <<device>> {
+  node "Nginx Reverse Proxy" as NGINX_ENV <<execution environment>> {
+    artifact "nginx.conf + Certificados TLS" as NGINX
+  }
+  node "Python 3.12 / Uvicorn" as PY_ENV <<execution environment>> {
+    artifact "corpocmente-api\n(FastAPI + Cola de Tareas)" as FAPI
+  }
+  node "Docker Engine" as DOCKER <<execution environment>> {
+    node "Contenedor PostgREST 12" as PRST_ENV <<execution environment>> {
+      artifact "postgrest" as PRST
+    }
+    node "Contenedor PostgreSQL 16" as PG_ENV <<execution environment>> {
+      artifact "corpocmente_db\n(3NF + RLS + pgcrypto)" as PG
+    }
+    node "Contenedor Qdrant 1.11" as QD_ENV <<execution environment>> {
+      artifact "qdrant_engine\n(vectores_poses + rag_knowledge)" as QD
+    }
+  }
+}
 
-FAPI --> MPS
-FAPI --> MLX
-FAPI --> DDATA : Lectura / Escritura
-MPS --> DMOD : Pesos / Hot-Swap
-MLX --> DMOD : Pesos 4/8 bits
+node "Nodo GPU Bajo Demanda\n(AWS EC2 g6e.xlarge · NVIDIA L40S 48 GB)" as GPU <<device>> {
+  node "Ubuntu Linux + NVIDIA CUDA\nPyTorch / Ultralytics / Transformers" as CUDA_ENV <<execution environment>> {
+    artifact "pipeline-biomecanico.py\n(YOLOv26 + DTW)" as YOLO_ART
+    artifact "motor-rag-vlm.py\n(Qwen3-VL 2B/4B)" as VLM_ART
+  }
+}
 
-FAPI --> PRST : REST + JWT (3000)
-PRST --> PG : TCP postgres:5432
-FAPI --> QD : HTTP / gRPC (6333/6334)
+node "Almacenamiento Persistente en la Nube" as STORAGE <<device>> {
+  node "Volumen Bloque SSD\n(AWS EBS gp3)" as EBS_ENV <<execution environment>> {
+    artifact "Volúmenes BD, Embeddings\ny Pesos IA (.pt / safetensors)" as EBS_ART
+  }
+  node "Repositorio de Objetos\n(Amazon S3)" as S3_ENV <<execution environment>> {
+    artifact "Videos Modelo, Evaluaciones\ny Manuales (PDF / DOCX)" as S3_ART
+  }
+  node "Respaldo Automatizado\n(AWS EBS Snapshots)" as SNAP_ENV <<execution environment>> {
+    artifact "Copias Incrementales" as SNAP_ART
+  }
+}
+
+Alumno -- BROWSER
+Profesor -- BROWSER
+Dueno -- BROWSER
+
+BROWSER -- OSM : "<<HTTPS>>"
+BROWSER -- NGINX_ENV : "<<HTTPS / TLS>>"
+NGINX_ENV -- PY_ENV : "<<HTTP>>"
+PY_ENV -- PRST_ENV : "<<REST / JWT>>"
+PRST_ENV -- PG_ENV : "<<TCP/IP (PostgreSQL)>>"
+PY_ENV -- QD_ENV : "<<HTTP / gRPC>>"
+
+PY_ENV ..> CUDA_ENV : "<<AWS SDK / HTTPS>>\nActiva bajo demanda"
+PG_ENV -- EBS_ENV : "<<I/O Bloque>>"
+QD_ENV -- EBS_ENV : "<<I/O Bloque>>"
+CUDA_ENV -- EBS_ENV : "<<I/O Bloque>>"
+PY_ENV -- S3_ENV : "<<S3 API (HTTPS)>>"
+CUDA_ENV -- S3_ENV : "<<S3 API (HTTPS)>>"
+EBS_ENV ..> SNAP_ENV : "<<Snapshot Incremental>>"
 @enduml

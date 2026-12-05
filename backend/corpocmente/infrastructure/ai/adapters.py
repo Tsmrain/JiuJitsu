@@ -451,6 +451,211 @@ class YOLOPoseAdapter:
             "perdido_definitivamente_en_frame": perdido_en_frame,
         }
 
+    def _resolver_tid_por_bbox(
+        self,
+        frames_tracked: list,
+        target_bbox: List[float],
+        target_frame_idx: Optional[int],
+        viable_tids: set,
+        frame_w: float,
+        frame_h: float,
+        stride: int,
+    ) -> Optional[int]:
+        """Empareja el track_id más cercano geométricamente a target_bbox en torno a target_frame_idx."""
+        if not frames_tracked or not target_bbox or len(target_bbox) != 4 or not viable_tids:
+            return None
+
+        bx1, by1, bx2, by2 = [float(v) for v in target_bbox]
+        cx = (bx1 + bx2) * 0.5
+        cy = (by1 + by2) * 0.5
+        tw = max(1.0, bx2 - bx1)
+        th = max(1.0, by2 - by1)
+        # /evaluaciones/primer-frame añade +15% de padding por lado (factor 1.3x total)
+        raw_box = [cx - tw / 2.6, cy - th / 2.6, cx + tw / 2.6, cy + th / 2.6]
+        diag = max(1.0, float((frame_w ** 2 + frame_h ** 2) ** 0.5))
+
+        ref_f = int(target_frame_idx) if target_frame_idx is not None else 0
+        win = max(35, stride * 18)
+
+        near_frames = [
+            fr for fr in frames_tracked
+            if not fr.get("is_black") and abs(int(fr["frame_idx"]) - ref_f) <= win
+        ]
+        if not near_frames:
+            near_frames = [fr for fr in frames_tracked if not fr.get("is_black")]
+
+        # Preferir frames cercanos donde coexistan >= 2 tracks viables separados
+        anchor_frames = [
+            fr for fr in near_frames
+            if len({tid for _, tid, _ in fr["cands"] if tid in viable_tids}) >= 2
+        ]
+        if anchor_frames:
+            anchor_frames.sort(key=lambda fr: abs(int(fr["frame_idx"]) - ref_f))
+            anchor_fr = anchor_frames[0]
+        else:
+            valid_frames = [
+                fr for fr in near_frames
+                if any(tid in viable_tids for _, tid, _ in fr["cands"])
+            ]
+            if not valid_frames:
+                return None
+            valid_frames.sort(key=lambda fr: abs(int(fr["frame_idx"]) - ref_f))
+            anchor_fr = valid_frames[0]
+
+        best_tid = None
+        best_score = -1e9
+        for _, tid, box_c in anchor_fr["cands"]:
+            if tid not in viable_tids:
+                continue
+            iou = max(self._calcular_iou(target_bbox, box_c), self._calcular_iou(raw_box, box_c))
+            ccx = (float(box_c[0]) + float(box_c[2])) * 0.5
+            ccy = (float(box_c[1]) + float(box_c[3])) * 0.5
+            dist_norm = (((ccx - cx) ** 2 + (ccy - cy) ** 2) ** 0.5) / diag
+            score = iou - 0.5 * dist_norm
+            if score > best_score:
+                best_score = score
+                best_tid = tid
+
+        return best_tid
+
+    def _extraer_con_continuidad_espacial(
+        self,
+        frames_tracked: list,
+        chosen_tid: Optional[int],
+        frame_w: float,
+        frame_h: float,
+    ) -> tuple[list, int, list, list]:
+        """
+        Extrae la secuencia de keypoints siguiendo `chosen_tid` y, únicamente si `active_tid`
+        desaparece definitivamente tras una oclusión (no vuelve a aparecer más adelante),
+        reanuda sobre el nuevo track_id espacialmente continuo (IoU/centroide) evitando
+        saltar a oponentes que ya coexistían en paralelo o espectadores lejanos.
+        """
+        secuencia_kpts = []
+        frames_con_persona = 0
+        stitched_frames = []
+        switch_frames = []
+
+        if not frames_tracked or chosen_tid is None:
+            for fr in frames_tracked:
+                secuencia_kpts.append([0.0] * 133)
+                stitched_frames.append(fr)
+            return secuencia_kpts, 0, stitched_frames, switch_frames
+
+        diag = max(1.0, float((frame_w ** 2 + frame_h ** 2) ** 0.5))
+
+        # Indexar primera/última aparición y co-ocurrencia por track_id
+        last_pos_of = {}
+        first_pos_of = {}
+        positions_of = {}
+        for pos, fr in enumerate(frames_tracked):
+            if fr.get("is_black"):
+                continue
+            for _, tid, _ in fr["cands"]:
+                if tid is None:
+                    continue
+                if tid not in first_pos_of:
+                    first_pos_of[tid] = pos
+                last_pos_of[tid] = pos
+                positions_of.setdefault(tid, set()).add(pos)
+
+        active_tid = chosen_tid
+        seen_once = False
+        last_box = None
+        chosen_first = first_pos_of.get(chosen_tid, 0)
+        original_opponents = {
+            tid for tid, fp in first_pos_of.items()
+            if tid != chosen_tid
+            and abs(fp - chosen_first) <= 10
+            and len(positions_of.get(tid, set()) & positions_of.get(chosen_tid, set())) >= 10
+        }
+
+        for pos, fr in enumerate(frames_tracked):
+            cands = fr["cands"]
+            match_tuple = next(((p, tid, box_c) for p, tid, box_c in cands if tid == active_tid), None)
+
+            if match_tuple is None and seen_once and pos > last_pos_of.get(active_tid, -1) and last_box is not None and cands:
+                active_positions = positions_of.get(active_tid, set())
+                lx1, ly1, lx2, ly2 = [float(v) for v in last_box]
+                lcx, lcy = (lx1 + lx2) * 0.5, (ly1 + ly2) * 0.5
+
+                best_cand = None
+                best_score = -1e9
+                for p, cand_tid, cand_box in cands:
+                    if cand_tid is None or cand_tid == active_tid:
+                        continue
+                    # Jamás saltar a un oponente original que coexistió desde el inicio mientras siga habiendo >= 2 personas
+                    if cand_tid in original_opponents and len(cands) >= 2:
+                        continue
+                    iou = self._calcular_iou(last_box, cand_box)
+                    ccx = (float(cand_box[0]) + float(cand_box[2])) * 0.5
+                    ccy = (float(cand_box[1]) + float(cand_box[3])) * 0.5
+                    dist_norm = (((ccx - lcx) ** 2 + (ccy - lcy) ** 2) ** 0.5) / diag
+
+                    overlap_frames = len(active_positions & positions_of.get(cand_tid, set()))
+                    rem_frames = sum(1 for fp in positions_of.get(cand_tid, set()) if fp >= pos)
+                    if overlap_frames >= 10 and len(cands) >= 2:
+                        # Candidato que coexistió temporalmente antes: exigir continuidad espacial sólida
+                        if not ((iou >= 0.35 or dist_norm <= 0.16) and rem_frames >= max(10, int(0.15 * len(frames_tracked)))):
+                            continue
+                    elif overlap_frames >= 10 and len(cands) == 1:
+                        if cand_tid in original_opponents:
+                            # Si queda solo el oponente en pantalla por oclusión breve, esperar posible reaparición de nuevo ID
+                            if any(
+                                tid not in original_opponents
+                                and tid != active_tid
+                                and first_pos_of.get(tid, 10**9) > pos
+                                and first_pos_of.get(tid, 10**9) <= pos + 70
+                                for tid in first_pos_of
+                            ):
+                                continue
+                        if not (iou >= 0.35 and dist_norm <= 0.20):
+                            continue
+                    else:
+                        # Track nuevo / post-oclusión
+                        if not (iou >= 0.15 or dist_norm <= 0.24):
+                            continue
+
+                    score = iou - 0.5 * dist_norm + (0.15 if overlap_frames < 10 else 0.0)
+                    if score > best_score:
+                        best_score = score
+                        best_cand = (p, cand_tid, cand_box, iou, dist_norm)
+
+                if best_cand is not None:
+                    p_rec, new_tid, new_box, rec_iou, rec_dist = best_cand
+                    logger.info(
+                        "[TRACKING RECOVERY] Reasignado ID %s -> %s en frame %s (IoU=%.2f, dist=%.3f)",
+                        active_tid, new_tid, fr["frame_idx"], rec_iou, rec_dist,
+                    )
+                    switch_frames.append(fr["frame_idx"])
+                    active_tid = new_tid
+                    match_tuple = (p_rec, new_tid, new_box)
+
+            if match_tuple is not None:
+                matched_pose, _, matched_box = match_tuple
+                seen_once = True
+                last_box = matched_box
+                frames_con_persona += 1
+                kpts = matched_pose.flatten().tolist()
+                if len(kpts) < 133:
+                    kpts.extend([0.0] * (133 - len(kpts)))
+                secuencia_kpts.append(kpts[:133])
+
+                # Para cálculo de estadísticas continuas, reflejar el track recuperado bajo chosen_tid
+                if active_tid != chosen_tid:
+                    new_cands = [
+                        (p, chosen_tid if tid == active_tid else tid, bx)
+                        for p, tid, bx in cands
+                    ]
+                    stitched_frames.append({**fr, "cands": new_cands})
+                else:
+                    stitched_frames.append(fr)
+            else:
+                secuencia_kpts.append([0.0] * 133)
+                stitched_frames.append(fr)
+
+        return secuencia_kpts, frames_con_persona, stitched_frames, switch_frames
+
     def extraer_secuencia(
         self,
         video_path: str,
@@ -463,6 +668,8 @@ class YOLOPoseAdapter:
         frame_stride: Optional[int] = None,
         tracker_name: str = "bjj_botsort.yaml",
         track_id_objetivo: Optional[int] = None,
+        target_bbox: Optional[List[float]] = None,
+        target_frame_idx: Optional[int] = None,
     ) -> dict:
         """
         Extrae la secuencia temporal completa de keypoints (133 dims por frame) usando YOLO
@@ -610,7 +817,8 @@ class YOLOPoseAdapter:
             tracker_cfg = Path(__file__).resolve().parent / "trackers" / tracker_name
             tracker_arg = str(tracker_cfg) if tracker_cfg.exists() else str(tracker_name)
 
-            # imgsz=416 + half=True: reduce ~65% de FLOPs vs 640/FP32 sin pérdida perceptible en pose BJJ
+            # imgsz=640 cuando hay target_bbox explícito para mantener fidelidad con primer-frame en suelo BJJ
+            # imgsz=416 + half=True cuando no hay target_bbox explícito (velocidad / compatibilidad unit tests)
             track_kwargs = {
                 "source": video_path,
                 "stream": True,
@@ -619,7 +827,7 @@ class YOLOPoseAdapter:
                 "verbose": False,
                 "conf": 0.10,
                 "device": _device,
-                "imgsz": 416,
+                "imgsz": 640 if (target_bbox is not None and len(target_bbox) == 4) else 416,
                 "half": True,
             }
             if stride > 1:
@@ -816,6 +1024,20 @@ class YOLOPoseAdapter:
                                 personas_rastreadas[c_idx] = c
                                 if c_idx in cand_depths:
                                     personas_depth[c_idx] = cand_depths[c_idx]
+                            if target_bbox is not None and len(target_bbox) == 4 and len(cand_tuples) > 1:
+                                bx1, by1, bx2, by2 = [float(v) for v in target_bbox]
+                                cx, cy = (bx1 + bx2) * 0.5, (by1 + by2) * 0.5
+                                best_fb_idx, best_fb_score = frozen_target_idx, -1e9
+                                for c_i, (_, _, box_c) in enumerate(cand_tuples):
+                                    iou = self._calcular_iou(target_bbox, box_c)
+                                    ccx = (float(box_c[0]) + float(box_c[2])) * 0.5
+                                    ccy = (float(box_c[1]) + float(box_c[3])) * 0.5
+                                    dist = (((ccx - cx) ** 2 + (ccy - cy) ** 2) ** 0.5) / max(1.0, w)
+                                    sc = iou - 0.5 * dist
+                                    if sc > best_fb_score:
+                                        best_fb_score = sc
+                                        best_fb_idx = c_i
+                                frozen_target_idx = best_fb_idx
                             assigned_trackers.update(personas_rastreadas.keys())
                         else:
                             frame_w = w if w > 1.0 else (
@@ -887,12 +1109,29 @@ class YOLOPoseAdapter:
                         area = max(0.0, box_c[2] - box_c[0]) * max(0.0, box_c[3] - box_c[1])
                         track_areas.setdefault(tid, []).append(area)
 
+                min_viable = max(3, int(len(frames_tracked) * 0.10)) if len(frames_tracked) > 15 else 1
+                viable_tids = {tid for tid, cnt in track_counts.items() if cnt >= min_viable}
+                if not viable_tids:
+                    viable_tids = set(track_counts.keys())
+
                 if track_id_objetivo is not None:
                     chosen_tid = int(track_id_objetivo)
-                elif persona_idx_inicial is not None and persona_idx_inicial > 0:
+                elif target_bbox is not None and len(target_bbox) == 4:
+                    chosen_tid = self._resolver_tid_por_bbox(
+                        frames_tracked=frames_tracked,
+                        target_bbox=target_bbox,
+                        target_frame_idx=target_frame_idx,
+                        viable_tids=viable_tids,
+                        frame_w=w,
+                        frame_h=h,
+                        stride=stride,
+                    )
+                elif persona_idx_inicial is not None and persona_idx_inicial >= 0:
                     first_with_ids = next((fr for fr in frames_tracked if any(t is not None for _, t, _ in fr["cands"])), None)
                     if first_with_ids and persona_idx_inicial < len(first_with_ids["cands"]):
-                        chosen_tid = first_with_ids["cands"][persona_idx_inicial][1]
+                        cand_tid = first_with_ids["cands"][persona_idx_inicial][1]
+                        if cand_tid in viable_tids:
+                            chosen_tid = cand_tid
 
                 if chosen_tid is None and track_counts:
                     chosen_tid = max(
@@ -900,20 +1139,21 @@ class YOLOPoseAdapter:
                         key=lambda tid: (track_counts[tid], float(np.mean(track_areas.get(tid, [0.0])))),
                     )
 
-                secuencia_kpts = []
-                frames_con_persona = 0
-                for fr in frames_tracked:
-                    matched_pose = next((p for p, tid, _ in fr["cands"] if tid == chosen_tid), None)
-                    if matched_pose is not None:
-                        frames_con_persona += 1
-                        kpts = matched_pose.flatten().tolist()
-                        if len(kpts) < 133:
-                            kpts.extend([0.0] * (133 - len(kpts)))
-                        secuencia_kpts.append(kpts[:133])
-                    else:
-                        secuencia_kpts.append([0.0] * 133)
+                secuencia_kpts, frames_con_persona, stitched_frames, extra_ids = self._extraer_con_continuidad_espacial(
+                    frames_tracked=frames_tracked,
+                    chosen_tid=chosen_tid,
+                    frame_w=w,
+                    frame_h=h,
+                )
 
-                tracking_stats = self._computar_estadisticas_tracking(frames_tracked, chosen_tid)
+                tracking_stats = self._computar_estadisticas_tracking(stitched_frames, chosen_tid)
+                all_orig_ids = sorted({tid for fr in frames_tracked for _, tid, _ in fr["cands"] if tid is not None})
+                if all_orig_ids:
+                    tracking_stats["ids_detectados"] = all_orig_ids
+                if extra_ids:
+                    tracking_stats["id_switches"] = max(tracking_stats["id_switches"], len(extra_ids))
+                    tracking_stats["id_switch_frames"] = sorted(set(tracking_stats["id_switch_frames"] + extra_ids))
+
                 logger.info(
                     "[TRACKING %s] tracker=%s id_principal=%s cobertura=%.1f%% (%d/%d no-negros) idsw=%d frag=%d ids=%s",
                     Path(video_path).name,

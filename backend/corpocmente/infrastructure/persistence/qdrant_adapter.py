@@ -97,11 +97,12 @@ class QdrantVectorAdapter:
         patron_id: UUID,
         profesor_id: UUID,
         secuencia_kpts: List[List[float]],
-        keypoint_schema_version: str = "coco17_v1"
+        keypoint_schema_version: str = "coco17_v1",
+        rol_objetivo: Optional[str] = None,
     ) -> int:
         """
         Guarda en Qdrant los vectores crudos de 133 dimensiones correspondientes a cada
-        frame de la secuencia del profesor, con sus metadatos de técnica, patrón y frame_idx.
+        frame de la secuencia del profesor, con sus metadatos de técnica, patrón y rol objetivo.
         """
         self.asegurar_coleccion(vector_size=133)
         points = []
@@ -114,18 +115,21 @@ class QdrantVectorAdapter:
                 vec = vec[:133]
 
             point_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{patron_id}_{frame_idx}"))
+            payload = {
+                "tecnica_id": str(tecnica_id),
+                "patron_id": str(patron_id),
+                "profesor_id": str(profesor_id),
+                "frame_idx": int(frame_idx),
+                "keypoints_raw": vec,
+                "keypoint_schema_version": keypoint_schema_version,
+                "activo": True
+            }
+            if rol_objetivo in ("arriba", "abajo"):
+                payload["rol_objetivo"] = rol_objetivo
             points.append(PointStruct(
                 id=point_id,
                 vector=vec,
-                payload={
-                    "tecnica_id": str(tecnica_id),
-                    "patron_id": str(patron_id),
-                    "profesor_id": str(profesor_id),
-                    "frame_idx": int(frame_idx),
-                    "keypoints_raw": vec,
-                    "keypoint_schema_version": keypoint_schema_version,
-                    "activo": True
-                }
+                payload=payload,
             ))
 
         batch_size = 100
@@ -301,6 +305,37 @@ class QdrantVectorAdapter:
         if isinstance(res[0], list) and len(res[0]) > 0 and isinstance(res[0][0], list):
             return res
         return [res]
+
+    def obtener_rol_objetivo_tecnica(self, tecnica_id: UUID) -> Optional[str]:
+        """
+        Consulta en Qdrant el rol espacial ('arriba' | 'abajo') registrado por el profesor
+        para los patrones activos de la técnica. Retorna None si no está definido.
+        """
+        try:
+            self.asegurar_coleccion(vector_size=133)
+            patrones = self._get_patrones_activos_db(tecnica_id)
+            if not patrones:
+                return None
+
+            for pid in reversed(patrones):
+                filtro = Filter(must=[
+                    FieldCondition(key="tecnica_id", match=MatchValue(value=str(tecnica_id))),
+                    FieldCondition(key="patron_id", match=MatchValue(value=str(pid))),
+                ])
+                records, _ = self.client.scroll(
+                    collection_name=self.pose_collection_name,
+                    scroll_filter=filtro,
+                    limit=1,
+                    with_vectors=False,
+                    with_payload=True,
+                )
+                if records:
+                    rol = (records[0].payload or {}).get("rol_objetivo")
+                    if rol in ("arriba", "abajo"):
+                        return rol
+        except Exception as e:
+            logger.debug("No se pudo consultar rol_objetivo en Qdrant para %s: %s", tecnica_id, e)
+        return None
 
     def tiene_patrones_en_qdrant(self, tecnica_id: UUID) -> bool:
         """Verifica directamente en Qdrant si existen vectores de referencia para la técnica."""

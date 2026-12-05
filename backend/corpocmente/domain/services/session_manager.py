@@ -107,7 +107,12 @@ class SessionStateManager:
             raise SessionError(f"persona_idx={persona_idx} no es válido para esta sesión. Válidos: {indices_validos}", status_code=422)
 
         if estado_actual in (SessionState.CREATED, SessionState.PERSONA_SELECTED):
+            from corpocmente.domain.services.person_selection import determinar_rol_vertical
+
+            persona_obj = next((p for p in personas if p.get("idx") == persona_idx), {})
             datos["persona_idx_seleccionada"] = persona_idx
+            datos["persona_bbox_seleccionada"] = persona_obj.get("bbox")
+            datos["rol_persona_seleccionada"] = determinar_rol_vertical(personas, persona_idx)
             datos["estado"] = SessionState.PERSONA_SELECTED
             datos["actualizado_en"] = time.time()
             with open(cls._session_path(session_id), "w", encoding="utf-8") as f:

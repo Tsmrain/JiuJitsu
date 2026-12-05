@@ -1,6 +1,6 @@
 import os
 import logging
-from typing import Optional
+from typing import Optional, List
 from uuid import UUID, uuid4
 
 from corpocmente.domain.entities.models import AnalisisResultDTO
@@ -78,7 +78,9 @@ class IntelligenceAnalysisFacade:
         evaluacion_id: Optional[str] = None,
         persona_idx: Optional[int] = None,
         mensaje_profesor: str = "",
-        idioma: str = "es"
+        idioma: str = "es",
+        target_bbox: Optional[List[float]] = None,
+        target_frame_idx: Optional[int] = None,
     ) -> AnalisisResultDTO:
         from corpocmente.domain.entities.models import EsqueletoBiomecanico
 
@@ -141,12 +143,18 @@ class IntelligenceAnalysisFacade:
                 len(secuencias_referencia),
                 frame_stride,
             )
+            ext_kwargs = {}
+            if target_bbox is not None:
+                ext_kwargs["target_bbox"] = target_bbox
+            if target_frame_idx is not None:
+                ext_kwargs["target_frame_idx"] = target_frame_idx
             ext_res = self.yolo.extraer_secuencia(
                 video_path,
                 persona_idx_inicial=persona_idx,
                 evaluacion_id=str(evaluacion_id) if evaluacion_id else None,
                 tecnica_id=str(tecnica_id) if tecnica_id else None,
                 frame_stride=frame_stride,
+                **ext_kwargs,
             )
             if isinstance(ext_res, dict):
                 secuencia_alumno = ext_res.get("secuencia_kpts", [])

@@ -2,27 +2,25 @@ flowchart LR
     classDef capex fill:#FFF5F5,stroke:#C53030,color:#742A2A,stroke-width:2px
     classDef opex fill:#F7FAFC,stroke:#2B6CB0,color:#1A365D,stroke-width:1.5px
     classDef roi fill:#F0FFF4,stroke:#2F855A,color:#22543D,stroke-width:2px
+    classDef loss fill:#FED7D7,stroke:#9B2C2C,color:#742A2A,stroke-width:2px
 
-    subgraph INV["Inversión Inicial (CAPEX)"]
-        HW["Hardware Local: MacBook Air M5\n24 GB Memoria Unificada (~USD 1,499)"]:::capex
-        SW["Software Open Source e IA Local\n(FastAPI, Postgres, Qdrant, YOLO, Qwen: USD 0)"]:::opex
+    subgraph CLD["Fase 1: Nube AWS g6e.xlarge (48 GB VRAM · Sin Capas Gratuitas)"]
+        CMP["Cómputo L40S 48 GB (24/7)\n$1,358.53 / mes"]:::capex
+        STO["Repositorios (EBS 100GB + S3 100GB + Snapshots)\n$15.30 / mes"]:::opex
+        NET["Red (IP + Dominio + Egress 150GB, Ingress $0)\n$18.40 / mes"]:::opex
     end
 
-    subgraph OPE["Costo Operativo Mensual (OPEX)"]
-        EL["Energía CRE + Mantenimiento\n(~USD 17 / mes en Santa Cruz)"]:::opex
-        CL["Alternativa Cloud Evitada\n(AWS g4dn.xlarge + RDS: ~USD 414.66 / mes)"]:::capex
+    subgraph ING["Ingresos Base (TC: 12.03 Bs/USD · 03/12/2026)"]
+        RET["Retención (+4 alumnos × Bs 350)\n+$116.38 USD / mes (caja)"]:::roi
+        DOC["Tiempo Docente (12 h/mes)\n+$144.00 USD / mes (no monetario)"]:::opex
     end
 
-    subgraph BEN["Retorno de Valor Mensual"]
-        RET["Retención / Captación (+4 alumnos)\n+USD 180 / mes"]:::roi
-        HOR["Ahorro de Tiempo Docente (12 h/mes)\n+USD 144 / mes"]:::roi
-        AHC["Ahorro Neto de Nube Evitada\n+USD 397.66 / mes"]:::roi
-    end
+    RES["Resultado Crudo 1 Sede en Nube 48 GB:\nOPEX $1,392.23/mes (95.7% facturación)\nFlujo Caja Real: -$1,275.85/mes\nEquilibrio: 47.9 alum/mes o >= 5 sedes"]:::loss
 
-    RES["Resultado Escenario Conservador:\nBeneficio Neto USD 307/mes | Payback 4.9 meses\nROI 12 meses: +145.8% | ROI 24 meses: +391.5%"]:::roi
+    LOC["Fase 2: Transición a Servidor Local\nCAPEX $1,499-$2,400 (1.1-1.7 meses de AWS)\nOPEX Local: ~$17/mes | Flujo Caja: +$99.38/mes"]:::roi
 
-    INV --> RES
-    EL --> RES
+    CMP --> RES
+    STO --> RES
+    NET --> RES
     RET --> RES
-    HOR --> RES
-    CL -.->|"Evitado por arquitectura local"| AHC --> RES
+    RES -.->|"Migración gradual On-Premise"| LOC

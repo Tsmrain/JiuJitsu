@@ -1,0 +1,16 @@
+<mxfile host="app.diagrams.net" modified="2026-12-03T21:45:00.000Z" agent="Corpo e Mente" version="24.7.17">
+  <diagram id="resumen-simple" name="Resumen Simple">
+    <mxGraphModel dx="1500" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1500" pageHeight="800" background="#ffffff">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="hdr" value="Resumen Simple: Tiempo, Costo y Dinero Real del Sistema&#xa;Mensualidad: Bs 350/mes ($29 USD) | Tipo de cambio: Bs 12.03 por dólar (03/12/2026) | Base real: 20 alumnos por sede" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f2f2f2;strokeColor=#000000;fontStyle=1;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="1460" height="80" as="geometry" /></mxCell>
+        <mxCell id="b1" value="1. TIEMPO DE USO&#xa;&#xa;Portal Web y Biblioteca: 24 horas / 7 días&#xa;(Siempre abierto para ver videos y manuales desde casa)&#xa;&#xa;Inteligencia Artificial (Análisis): 3 horas al mes&#xa;(~80 a 120 videos evaluados/mes; 4 a 6 por alumno)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#000000;" vertex="1" parent="1"><mxGeometry x="20" y="130" width="440" height="620" as="geometry" /></mxCell>
+        <mxCell id="b2" value="2. COSTO EN DINERO&#xa;&#xa;Costo real por mes (pago por uso): Bs 686 / mes ($57 USD)&#xa;(Incluye web 24/7 + IA bajo demanda + videos)&#xa;&#xa;Costo total en 2 años (24 meses): Bs 16,457 ($1,368 USD)&#xa;&#xa;Si se dejara la IA prendida 24/7: Bs 16,749 / mes ($1,392 USD)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#000000;" vertex="1" parent="1"><mxGeometry x="530" y="130" width="440" height="620" as="geometry" /></mxCell>
+        <mxCell id="b3" value="3. RESULTADO REAL&#xa;&#xa;¿Es rentable en dinero directo?&#xa;NO es rentable por sí solo&#xa;(Es un gasto operativo de Bs 686/mes = 2 mensualidades)&#xa;&#xa;¿Qué logra realmente?&#xa;1. Reconocimiento y prestigio para la marca Corpo e Mente.&#xa;2. Que los gimnasios logren tener más alumnos gracias al Jiu-Jitsu." style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#000000;strokeWidth=2;" vertex="1" parent="1"><mxGeometry x="1040" y="130" width="440" height="620" as="geometry" /></mxCell>
+        <mxCell id="e1" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#000000;" edge="1" parent="1" source="b1" target="b2"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e2" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#000000;" edge="1" parent="1" source="b2" target="b3"><mxGeometry relative="1" as="geometry" /></mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

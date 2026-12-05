@@ -163,7 +163,9 @@ def ejecutar_evaluacion_background(
     video_referencia_path: Optional[str],
     persona_idx: Optional[int] = None,
     session_id: Optional[str] = None,
-    idioma: str = "es"
+    idioma: str = "es",
+    target_bbox: Optional[list] = None,
+    target_frame_idx: Optional[int] = None,
 ):
     import logging
     logger = logging.getLogger(__name__)
@@ -240,6 +242,12 @@ def ejecutar_evaluacion_background(
             except Exception as e_qm:
                 logger.debug("Fallo consultando mensaje_profesor via Qdrant: %s", e_qm)
 
+        facade_kwargs = {}
+        if target_bbox is not None:
+            facade_kwargs["target_bbox"] = target_bbox
+        if target_frame_idx is not None:
+            facade_kwargs["target_frame_idx"] = target_frame_idx
+
         res = facade.ejecutar_analisis_completo(
             video_path=video_alumno_path,
             tecnica_id=tecnica_id,
@@ -248,7 +256,8 @@ def ejecutar_evaluacion_background(
             evaluacion_id=eval_id,
             persona_idx=persona_idx,
             mensaje_profesor=mensaje_profesor,
-            idioma=idioma
+            idioma=idioma,
+            **facade_kwargs,
         )
 
         # Calcular timestamp del error en segundos
@@ -443,7 +452,12 @@ async def analizar_video(
     from corpocmente.domain.services.session_manager import (
         SessionStateManager, SessionState, SessionConflictError, SessionNotFoundError, SessionExpiredError
     )
+    from corpocmente.domain.services.person_selection import determinar_rol_vertical, mensaje_rol_incorrecto
+    from corpocmente.ui.api.auth_routes import get_user_idioma
+    idioma_eval = (idioma.strip().lower() if idioma else None) or get_user_idioma(str(alumno_id)) or "es"
     target_persona_idx = None
+    target_bbox = None
+    target_frame_idx = None
     eval_id = str(uuid4())
 
     if session_id:
@@ -467,6 +481,18 @@ async def analizar_video(
                 detail=f"The persona_idx ({persona_idx}) does not match session selection ({target_persona_idx})."
             )
 
+        rol_alumno = sesion.get("rol_persona_seleccionada") or determinar_rol_vertical(
+            sesion.get("personas_detectadas", []), target_persona_idx
+        )
+        rol_patron = qdrant.obtener_rol_objetivo_tecnica(tecnica_id)
+        if rol_patron in ("arriba", "abajo") and rol_alumno in ("arriba", "abajo") and rol_alumno != rol_patron:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=mensaje_rol_incorrecto(rol_patron, rol_alumno, idioma_eval),
+            )
+
+        target_bbox = sesion.get("persona_bbox_seleccionada")
+        target_frame_idx = sesion.get("frame_idx_analizado")
         video_path = sesion.get("video_path")
         try:
             SessionStateManager.iniciar_operacion(session_id, tecnica_id=str(tecnica_id))
@@ -483,7 +509,7 @@ async def analizar_video(
             shutil.copyfileobj(video.file, f)
 
         _validar_video_dominio_o_422(video_path)
-        target_persona_idx = persona_idx if persona_idx is not None else 0
+        target_persona_idx = persona_idx
     else:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -512,9 +538,6 @@ async def analizar_video(
         raise HTTPException(status_code=500, detail=f"Error creando evaluación: {e}")
 
     # 4. Iniciar análisis en segundo plano
-    from corpocmente.ui.api.auth_routes import get_user_idioma
-    idioma_eval = (idioma.strip().lower() if idioma else None) or get_user_idioma(str(alumno_id)) or "es"
-
     background_tasks.add_task(
         ejecutar_evaluacion_background,
         eval_id,
@@ -524,7 +547,9 @@ async def analizar_video(
         video_ref_path,
         target_persona_idx,
         session_id,
-        idioma_eval
+        idioma_eval,
+        target_bbox,
+        target_frame_idx,
     )
 
     return {"evaluacion_id": eval_id, "estado": "procesando"}
@@ -2761,6 +2786,9 @@ async def obtener_primer_frame(
         import base64
         frame_b64 = base64.b64encode(buffer).decode('utf-8')
 
+        from corpocmente.domain.services.person_selection import enriquecer_roles_verticales
+        enriquecer_roles_verticales(personas_encontradas)
+
         SessionStateManager.crear_sesion(
             session_id=session_id,
             video_path=video_path,
@@ -2788,10 +2816,13 @@ async def confirmar_seleccion_persona(
 ):
     """
     Registra y confirma explícitamente la identidad de la persona seleccionada para la sesión.
+    Si se envía tecnica_id, valida que coincida el rol espacial ('arriba' vs 'abajo') con el patrón del profesor.
     Transiciona el estado de la sesión a PERSONA_SELECTED.
     """
-    require_auth(authorization)
+    caller = require_auth(authorization)
     target_idx = None
+    tecnica_id_raw = None
+    idioma_raw = None
     content_type = request.headers.get("content-type", "")
 
     if "application/json" in content_type:
@@ -2799,6 +2830,8 @@ async def confirmar_seleccion_persona(
             body = await request.json()
             if isinstance(body, dict):
                 target_idx = body.get("persona_idx")
+                tecnica_id_raw = body.get("tecnica_id")
+                idioma_raw = body.get("idioma")
         except Exception:
             pass
     elif "form" in content_type:
@@ -2807,6 +2840,8 @@ async def confirmar_seleccion_persona(
             val = form.get("persona_idx")
             if val is not None:
                 target_idx = int(val)
+            tecnica_id_raw = form.get("tecnica_id")
+            idioma_raw = form.get("idioma")
         except Exception:
             pass
     else:
@@ -2814,12 +2849,16 @@ async def confirmar_seleccion_persona(
             body = await request.json()
             if isinstance(body, dict):
                 target_idx = body.get("persona_idx")
+                tecnica_id_raw = body.get("tecnica_id")
+                idioma_raw = body.get("idioma")
         except Exception:
             try:
                 form = await request.form()
                 val = form.get("persona_idx")
                 if val is not None:
                     target_idx = int(val)
+                tecnica_id_raw = form.get("tecnica_id")
+                idioma_raw = form.get("idioma")
             except Exception:
                 pass
 
@@ -2827,11 +2866,28 @@ async def confirmar_seleccion_persona(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Must specify persona_idx.")
 
     try:
+        if tecnica_id_raw:
+            from corpocmente.domain.services.person_selection import determinar_rol_vertical, mensaje_rol_incorrecto
+            from corpocmente.infrastructure.persistence.qdrant_adapter import QdrantVectorAdapter
+            from corpocmente.ui.api.auth_routes import get_user_idioma
+            sesion_actual = SessionStateManager.obtener_sesion(session_id)
+            rol_alumno = determinar_rol_vertical(sesion_actual.get("personas_detectadas", []), target_idx)
+            if rol_alumno in ("arriba", "abajo"):
+                rol_patron = QdrantVectorAdapter().obtener_rol_objetivo_tecnica(UUID(str(tecnica_id_raw)))
+                if rol_patron in ("arriba", "abajo") and rol_alumno != rol_patron:
+                    uid_caller = caller.get("uid") if isinstance(caller, dict) else None
+                    lang_msg = (str(idioma_raw).strip().lower() if idioma_raw else None) or (get_user_idioma(str(uid_caller)) if uid_caller else None) or "es"
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail=mensaje_rol_incorrecto(rol_patron, rol_alumno, lang_msg),
+                    )
+
         sesion = SessionStateManager.seleccionar_persona(session_id, target_idx)
         return {
             "session_id": session_id,
             "estado": sesion["estado"],
-            "persona_idx_seleccionada": sesion["persona_idx_seleccionada"]
+            "persona_idx_seleccionada": sesion["persona_idx_seleccionada"],
+            "rol_persona_seleccionada": sesion.get("rol_persona_seleccionada"),
         }
     except SessionConflictError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))

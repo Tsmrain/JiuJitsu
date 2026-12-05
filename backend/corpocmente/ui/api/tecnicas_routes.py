@@ -489,6 +489,9 @@ async def registrar_patron_tecnica(
         SessionStateManager, SessionState, SessionConflictError, SessionNotFoundError, SessionExpiredError
     )
     sesion = None
+    target_bbox = None
+    target_frame_idx = None
+    rol_objetivo = None
     if session_id:
         try:
             sesion = SessionStateManager.obtener_sesion(session_id)
@@ -514,6 +517,12 @@ async def registrar_patron_tecnica(
                 detail=f"The persona_idx ({persona_idx}) does not match session selection ({target_persona_idx})."
             )
         video_path = sesion.get("video_path")
+        target_bbox = sesion.get("persona_bbox_seleccionada")
+        target_frame_idx = sesion.get("frame_idx_analizado")
+        from corpocmente.domain.services.person_selection import determinar_rol_vertical
+        rol_objetivo = sesion.get("rol_persona_seleccionada") or determinar_rol_vertical(
+            sesion.get("personas_detectadas", []), target_persona_idx
+        )
         try:
             SessionStateManager.iniciar_operacion(session_id, tecnica_id=str(tecnica_id))
         except SessionConflictError as e_conf:
@@ -540,7 +549,12 @@ async def registrar_patron_tecnica(
     from corpocmente.infrastructure.ai.adapters import YOLOPoseAdapter
     yolo = YOLOPoseAdapter()
     try:
-        ext_res = yolo.extraer_secuencia(video_path, persona_idx_inicial=target_persona_idx)
+        ext_kwargs = {}
+        if target_bbox is not None:
+            ext_kwargs["target_bbox"] = target_bbox
+        if target_frame_idx is not None:
+            ext_kwargs["target_frame_idx"] = target_frame_idx
+        ext_res = yolo.extraer_secuencia(video_path, persona_idx_inicial=target_persona_idx, **ext_kwargs)
     except Exception as e_ext:
         if session_id:
             SessionStateManager.finalizar_operacion(session_id, exito=False, error=str(e_ext))
@@ -563,12 +577,15 @@ async def registrar_patron_tecnica(
     from corpocmente.infrastructure.persistence.qdrant_adapter import QdrantVectorAdapter
     qdrant = QdrantVectorAdapter()
     try:
+        save_kwargs = {"keypoint_schema_version": "coco17_v1"}
+        if rol_objetivo:
+            save_kwargs["rol_objetivo"] = rol_objetivo
         qdrant.guardar_patron_secuencia(
             tecnica_id=tecnica_id,
             patron_id=nuevo_patron_id,
             profesor_id=UUID(str(profesor_id)),
             secuencia_kpts=secuencia_kpts,
-            keypoint_schema_version="coco17_v1"
+            **save_kwargs,
         )
     except Exception as e_qdrant:
         if session_id:
@@ -659,6 +676,7 @@ async def registrar_patron_tecnica(
         "patron_anterior_id": str(patron_anterior_id) if patron_anterior_id else None,
         "total_frames": total_frames,
         "cobertura": cobertura,
+        "rol_objetivo": rol_objetivo,
         "video_referencia_guardado": video_ref_saved,
         "autonomous_learning_triggered": False,
         "mensaje": "Técnica guardada. Patrón registrado en Qdrant acumulativamente."

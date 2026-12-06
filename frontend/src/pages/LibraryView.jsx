@@ -18,6 +18,7 @@ export default function LibraryView({ user, idioma, onClose, initialQuery, initi
   // Estado del Catálogo de Libros PDF
   const [manuales, setManuales] = useState([]);
   const [loadingManuales, setLoadingManuales] = useState(false);
+  const [catalogError, setCatalogError] = useState('');
   const [deletingManual, setDeletingManual] = useState(null);
   const [selectedPdf, setSelectedPdf] = useState(null);
   const [pdfPage, setPdfPage] = useState(1);
@@ -192,18 +193,26 @@ export default function LibraryView({ user, idioma, onClose, initialQuery, initi
 
   const fetchManuales = async () => {
     setLoadingManuales(true);
+    setCatalogError('');
     try {
       const res = await fetch(`${API_BASE}/api/v1/conocimiento/manuales`, {
         headers: {
           'Authorization': `Bearer ${user?.token || ''}`
         }
       });
-      if (res.ok) {
-        const data = await res.json();
-        setManuales(Array.isArray(data) ? data : []);
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || t('catalogLoadError'));
+      }
+      const data = await res.json();
+      const list = Array.isArray(data) ? data : [];
+      setManuales(list);
+      if (list.length === 0 && res.headers.get('X-Catalog-Warning') === 'db-unavailable') {
+        setCatalogError(t('catalogLoadError'));
       }
     } catch (err) {
       console.error('Error cargando manuales:', err);
+      setCatalogError(err?.message || t('connectionError'));
     } finally {
       setLoadingManuales(false);
     }
@@ -250,7 +259,7 @@ export default function LibraryView({ user, idioma, onClose, initialQuery, initi
   }, [initialQuery, initialImageUrl]);
 
   useEffect(() => {
-    if (isPassActive && activeTab === 'catalog' && manuales.length === 0) {
+    if (isPassActive && activeTab === 'catalog') {
       fetchManuales();
     }
   }, [activeTab, isPassActive]);
@@ -273,8 +282,11 @@ export default function LibraryView({ user, idioma, onClose, initialQuery, initi
   const getPdfUrl = (itemOrFilename) => {
     if (!itemOrFilename) return '';
     let raw;
-    if (typeof itemOrFilename === 'object' && itemOrFilename.url) {
-      const cleaned = normalizeRelativeApiUrl(itemOrFilename.url);
+    const candidateUrl = typeof itemOrFilename === 'object'
+      ? (itemOrFilename.fuente_url || itemOrFilename.url)
+      : null;
+    if (candidateUrl) {
+      const cleaned = normalizeRelativeApiUrl(candidateUrl);
       raw = cleaned.startsWith('http') ? cleaned : `${API_BASE}${cleaned}`;
     } else {
       const filename = typeof itemOrFilename === 'object' ? (itemOrFilename.filename || itemOrFilename.fuente_nombre) : itemOrFilename;
@@ -741,6 +753,13 @@ export default function LibraryView({ user, idioma, onClose, initialQuery, initi
             <div className="glass-panel" style={{ padding: '3rem', textAlign: 'center', borderRadius: '12px' }}>
               <p style={{ color: 'var(--text-secondary)', fontSize: '1rem' }}>{t('loadingCatalog')}</p>
             </div>
+          ) : catalogError && manuales.length === 0 ? (
+            <div className="glass-panel" style={{ padding: '3rem', textAlign: 'center', borderRadius: '12px' }}>
+              <p style={{ color: '#ff8787', fontSize: '1rem', marginBottom: '1rem' }}>⚠️ {catalogError}</p>
+              <button type="button" onClick={fetchManuales} className="btn-secondary">
+                ↻ {t('retry')}
+              </button>
+            </div>
           ) : manuales.length === 0 ? (
             <div className="glass-panel" style={{ padding: '3rem', textAlign: 'center', borderRadius: '12px' }}>
               <p style={{ color: 'var(--text-secondary)', fontSize: '1rem' }}>{t('noBooksFound')}</p>
@@ -766,6 +785,7 @@ export default function LibraryView({ user, idioma, onClose, initialQuery, initi
                   ? getMediaUrl(bookItem.fuente_url)
                   : getPdfUrl(filename);
                 const totalChunks = isObject ? bookItem.total_chunks : null;
+                const isFileAvailable = !isObject || bookItem.archivo_disponible !== false;
 
                 const isPdf = formato === 'pdf';
                 const isImg = formato === 'imagen';
@@ -868,7 +888,20 @@ export default function LibraryView({ user, idioma, onClose, initialQuery, initi
                     </div>
 
                     <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
-                      {isPdf ? (
+                      {!isFileAvailable ? (
+                        <span style={{
+                          flex: 1,
+                          padding: '0.55rem 0.75rem',
+                          borderRadius: '8px',
+                          background: 'rgba(245, 158, 11, 0.14)',
+                          border: '1px solid rgba(245, 158, 11, 0.35)',
+                          color: '#fcd34d',
+                          fontSize: '0.8rem',
+                          lineHeight: 1.35,
+                        }}>
+                          ⚠️ {t('bookFileMissing')}
+                        </span>
+                      ) : isPdf ? (
                         <a
                           href={getPdfOpenTabUrl(bookItem, 1)}
                           target="_blank"
@@ -907,7 +940,7 @@ export default function LibraryView({ user, idioma, onClose, initialQuery, initi
                         </a>
                       )}
 
-                      {!isPdf && (
+                      {isFileAvailable && !isPdf && (
                         <a
                           href={directUrl}
                           target="_blank"

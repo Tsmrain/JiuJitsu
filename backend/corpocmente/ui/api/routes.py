@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 import numpy as np
 import requests
 from pydantic import BaseModel
-from urllib.parse import quote, quote_plus
+from urllib.parse import quote, quote_plus, unquote
 from corpocmente.application.use_cases.ingest_knowledge_use_case import IngestKnowledgeUseCase
 from corpocmente.application.dtos.knowledge_dtos import IngestionRequest
 from corpocmente.infrastructure.persistence.postgrest_client import PostgrestClient
@@ -890,7 +890,9 @@ async def ingerir_archivo_teoria(
             raise HTTPException(status_code=404, detail="Se perdió el archivo asociado a esta carga.")
     else:
         manual_id = uuid4()
-        ruta_manual = MANUALES_DIR / f"{manual_id}{extension}"
+        manuales_root = Path(MANUALES_DIR)
+        manuales_root.mkdir(parents=True, exist_ok=True)
+        ruta_manual = manuales_root / f"{manual_id}{extension}"
         ruta_manual.write_bytes(contenido)
         job_id = str(uuid4())
         with _knowledge_jobs_lock:
@@ -1349,21 +1351,48 @@ async def estado_procesamiento_fuente(job_id: str, authorization: Optional[str] 
     return job
 
 
-@router.get("/conocimiento/archivos/{nombre_archivo}")
-async def descargar_archivo_conocimiento(
-    nombre_archivo: str,
-    authorization: Optional[str] = Header(None),
-    token: Optional[str] = None,
-):
-    auth_header = authorization or (f"Bearer {token}" if token else None)
-    if not auth_header:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
-    require_active_subscription(auth_header)
-    nombre_seguro = os.path.basename(nombre_archivo)
-    ruta = MANUALES_DIR / nombre_seguro
-    if ruta.parent != MANUALES_DIR or not ruta.is_file():
-        raise HTTPException(status_code=404, detail="Archivo de conocimiento no encontrado.")
+LEGACY_TMP_MANUALES_DIR = Path("/tmp/corpocmente_data/manuales")
 
+
+def _manual_search_dirs() -> List[Path]:
+    """Retorna directorios de manuales (activo, backend/storage/manuales y legado /tmp) sin duplicados."""
+    repo_manuales = Path(__file__).resolve().parents[3] / "storage" / "manuales"
+    dirs: List[Path] = []
+    seen: set[Path] = set()
+    for directory in (Path(MANUALES_DIR), repo_manuales, LEGACY_TMP_MANUALES_DIR):
+        resolved = directory.resolve()
+        if resolved not in seen:
+            seen.add(resolved)
+            dirs.append(directory)
+    return dirs
+
+
+def _resolve_manual_file(nombre_archivo: str) -> Optional[Path]:
+    """Busca un manual en almacenamiento persistente o legado, protegiendo contra path traversal."""
+    decoded = unquote(nombre_archivo or "").strip()
+    if not decoded or "/" in decoded or "\\" in decoded or ".." in decoded:
+        return None
+    safe_name = os.path.basename(decoded)
+    legacy_resolved = LEGACY_TMP_MANUALES_DIR.resolve()
+    manuales_dir_is_default = Path(MANUALES_DIR).resolve() == settings.manuales_dir.resolve()
+    for directory in _manual_search_dirs():
+        candidate = directory / safe_name
+        if candidate.parent == directory and candidate.is_file():
+            if directory.resolve() == legacy_resolved and manuales_dir_is_default:
+                try:
+                    persistent_target = Path(MANUALES_DIR) / safe_name
+                    persistent_target.parent.mkdir(parents=True, exist_ok=True)
+                    if not persistent_target.exists():
+                        shutil.copy2(candidate, persistent_target)
+                        return persistent_target
+                except OSError as exc:
+                    logger.warning("No se pudo migrar manual %s a almacenamiento persistente: %s", safe_name, exc)
+            return candidate
+    return None
+
+
+def _manual_file_response(ruta: Path) -> FileResponse:
+    """Construye la respuesta FileResponse con MIME type y Content-Disposition adecuados."""
     ext = ruta.suffix.lower()
     if ext == ".pdf":
         media_type = "application/pdf"
@@ -1377,12 +1406,29 @@ async def descargar_archivo_conocimiento(
         media_type = "application/octet-stream"
 
     disposition = "inline" if (ext == ".pdf" or ext == ".txt" or ext in IMAGE_MIME_TYPES) else "attachment"
+    safe_name = ruta.name
     return FileResponse(
         str(ruta),
         media_type=media_type,
-        filename=nombre_seguro,
-        headers={"Content-Disposition": f'{disposition}; filename="{nombre_seguro}"'},
+        filename=safe_name,
+        headers={"Content-Disposition": f'{disposition}; filename="{safe_name}"'},
     )
+
+
+@router.get("/conocimiento/archivos/{nombre_archivo}")
+async def descargar_archivo_conocimiento(
+    nombre_archivo: str,
+    authorization: Optional[str] = Header(None),
+    token: Optional[str] = None,
+):
+    auth_header = authorization or (f"Bearer {token}" if token else None)
+    if not auth_header:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+    require_active_subscription(auth_header)
+    ruta = _resolve_manual_file(nombre_archivo)
+    if not ruta:
+        raise HTTPException(status_code=404, detail="Archivo de conocimiento no encontrado.")
+    return _manual_file_response(ruta)
 
 
 def _normalize_conocimiento_url(raw_url: Optional[str]) -> Optional[str]:
@@ -1408,13 +1454,7 @@ async def renderizar_pagina_pdf_conocimiento(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
     require_active_subscription(auth_header)
 
-    safe_name = os.path.basename(nombre_archivo)
-    repo_root = Path(__file__).resolve().parents[4]
-    candidates = [
-        MANUALES_DIR / safe_name,
-        repo_root / "backend" / "storage" / "manuales" / safe_name,
-    ]
-    ruta = next((c for c in candidates if c.exists() and c.is_file()), None)
+    ruta = _resolve_manual_file(nombre_archivo)
     if not ruta or ruta.suffix.lower() != ".pdf":
         raise HTTPException(status_code=404, detail="Manual PDF no encontrado.")
 
@@ -1469,15 +1509,10 @@ async def visor_rapido_pdf_conocimiento(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
     require_active_subscription(auth_header)
 
-    safe_name = os.path.basename(nombre_archivo)
-    repo_root = Path(__file__).resolve().parents[4]
-    candidates = [
-        MANUALES_DIR / safe_name,
-        repo_root / "backend" / "storage" / "manuales" / safe_name,
-    ]
-    ruta = next((c for c in candidates if c.exists() and c.is_file()), None)
+    ruta = _resolve_manual_file(nombre_archivo)
     if not ruta or ruta.suffix.lower() != ".pdf":
         raise HTTPException(status_code=404, detail="Manual PDF no encontrado.")
+    safe_name = ruta.name
 
     try:
         import pymupdf
@@ -1603,7 +1638,7 @@ async def servir_imagen_conocimiento(
     if not auth_header:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
     require_active_subscription(auth_header)
-    root = MANUALES_DIR.resolve()
+    root = Path(MANUALES_DIR).resolve()
     candidate = (root / asset_path).resolve()
     try:
         candidate.relative_to(root)
@@ -2018,6 +2053,7 @@ async def buscar_en_biblioteca(
 
 @router.get("/conocimiento/manuales", status_code=status.HTTP_200_OK)
 async def listar_manuales_pdf(
+    response: Response,
     authorization: Optional[str] = Header(None),
     token: Optional[str] = None
 ):
@@ -2064,9 +2100,10 @@ async def listar_manuales_pdf(
                 else:
                     formato = "otro"
 
+                resolved_file = _resolve_manual_file(filename) if filename else None
                 url_relativa = (
                     f"/api/v1/conocimiento/archivos/{quote(filename)}"
-                    if (parsed_path.startswith("/api/v1/conocimiento/archivos/") or (MANUALES_DIR / filename).is_file())
+                    if (parsed_path.startswith("/api/v1/conocimiento/archivos/") or resolved_file is not None)
                     else (f"/api/v1/conocimiento/manuales/{quote(filename)}" if filename else "")
                 )
 
@@ -2077,21 +2114,18 @@ async def listar_manuales_pdf(
                     "filename": filename,
                     "formato": formato,
                     "total_chunks": 0,
+                    "archivo_disponible": bool(resolved_file),
                 }
             fuentes_agrupadas[key]["total_chunks"] += 1
     except Exception as e_db:
         logger.warning("No se pudo consultar teoria_referencia en PostgreSQL para el catálogo: %s", e_db)
+        response.headers["X-Catalog-Warning"] = "db-unavailable"
 
     # 2. Complemento resiliente con archivos físicos no registrados aún en Postgres
-    repo_root = Path(__file__).resolve().parents[4]
-    search_dirs = [
-        MANUALES_DIR,
-        repo_root / "backend" / "storage" / "manuales",
-    ]
     filenames_en_db = {v["filename"] for v in fuentes_agrupadas.values() if v.get("filename")}
     valid_exts = {".pdf", ".txt", ".docx", *IMAGE_MIME_TYPES.keys()}
 
-    for d in search_dirs:
+    for d in _manual_search_dirs():
         if d.exists() and d.is_dir():
             for p in d.iterdir():
                 if (
@@ -2112,11 +2146,7 @@ async def listar_manuales_pdf(
                     else:
                         fmt, ft = "imagen", "imagen"
 
-                    url_rel = (
-                        f"/api/v1/conocimiento/archivos/{quote(p.name)}"
-                        if d == MANUALES_DIR
-                        else f"/api/v1/conocimiento/manuales/{quote(p.name)}"
-                    )
+                    url_rel = f"/api/v1/conocimiento/archivos/{quote(p.name)}"
                     key = (p.name, url_rel, ft)
                     if key not in fuentes_agrupadas:
                         fuentes_agrupadas[key] = {
@@ -2126,6 +2156,7 @@ async def listar_manuales_pdf(
                             "filename": p.name,
                             "formato": fmt,
                             "total_chunks": 0,
+                            "archivo_disponible": True,
                         }
                         filenames_en_db.add(p.name)
 
@@ -2149,35 +2180,11 @@ async def servir_manual_pdf(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
     require_active_subscription(auth_header)
 
-    safe_name = os.path.basename(filename)
-    repo_root = Path(__file__).resolve().parents[4]
-    candidates = [
-        MANUALES_DIR / safe_name,
-        repo_root / "backend" / "storage" / "manuales" / safe_name,
-    ]
-    encontrado = next((c for c in candidates if c.exists() and c.is_file()), None)
+    encontrado = _resolve_manual_file(filename)
     if not encontrado:
         raise HTTPException(status_code=404, detail="Manual no encontrado.")
 
-    ext = encontrado.suffix.lower()
-    if ext == ".pdf":
-        media_type = "application/pdf"
-    elif ext == ".txt":
-        media_type = "text/plain; charset=utf-8"
-    elif ext == ".docx":
-        media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-    elif ext in IMAGE_MIME_TYPES:
-        media_type = IMAGE_MIME_TYPES[ext]
-    else:
-        media_type = "application/octet-stream"
-
-    disposition = "inline" if (ext == ".pdf" or ext == ".txt" or ext in IMAGE_MIME_TYPES) else "attachment"
-    return FileResponse(
-        str(encontrado),
-        media_type=media_type,
-        filename=safe_name,
-        headers={"Content-Disposition": f'{disposition}; filename="{safe_name}"'}
-    )
+    return _manual_file_response(encontrado)
 
 
 @router.delete("/conocimiento/manuales/{filename}")
@@ -2238,10 +2245,9 @@ async def eliminar_manual_conocimiento(
     except Exception as e_pg:
         logger.warning("Error limpiando manual '%s' en Postgres: %s", safe_name, e_pg)
 
-    # 3. Eliminar archivos físicos en MANUALES_DIR y storage legado
-    legacy_dir = Path(__file__).resolve().parents[3] / "storage" / "manuales"
+    # 3. Eliminar archivos físicos en almacenamiento persistente y legado
     files_deleted = 0
-    for directory in (Path(MANUALES_DIR), legacy_dir):
+    for directory in _manual_search_dirs():
         if not directory.exists():
             continue
         for fname in extra_filenames:

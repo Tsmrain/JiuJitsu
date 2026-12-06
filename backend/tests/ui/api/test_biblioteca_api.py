@@ -566,5 +566,52 @@ def test_profesor_accede_biblioteca_sin_validar_mensualidad_pendiente(monkeypatc
     assert r_list.status_code == 200
 
 
+def test_storage_root_es_persistente_fuera_de_tmp(monkeypatch):
+    """Sin CORPOCMENTE_DATA_DIR, storage_root debe apuntar a backend/storage y no a /tmp."""
+    from corpocmente.config import storage_root
+
+    monkeypatch.delenv("CORPOCMENTE_DATA_DIR", raising=False)
+    root = storage_root()
+    assert not str(root).startswith("/tmp/")
+    assert not str(root).startswith("/private/tmp/")
+    assert root.name == "storage"
+    assert root.parent.name == "backend"
+
+
+@patch("corpocmente.infrastructure.persistence.postgrest_client.PostgrestClient.rpc")
+def test_listar_manuales_reporta_disponibilidad_y_resuelve_pdf_en_archivos(mock_rpc, monkeypatch, tmp_path):
+    """El catálogo indica archivo_disponible según exista el archivo físico en almacenamiento."""
+    from corpocmente.ui.api import routes as knowledge_routes
+
+    monkeypatch.setattr(knowledge_routes, "MANUALES_DIR", tmp_path)
+    pdf_ok = tmp_path / "manual_ok.pdf"
+    pdf_ok.write_bytes(b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n")
+
+    mock_rpc.return_value = [
+        {
+            "fuente_nombre": "Manual Persistente",
+            "fuente_url": "/api/v1/conocimiento/archivos/manual_ok.pdf",
+            "fuente_tipo": "manual_pdf",
+        },
+        {
+            "fuente_nombre": "Manual Perdido",
+            "fuente_url": "/api/v1/conocimiento/archivos/manual_perdido.pdf",
+            "fuente_tipo": "manual_pdf",
+        },
+    ]
+
+    headers = _auth_headers(role="alumno")
+    res = client.get("/api/v1/conocimiento/manuales", headers=headers)
+    assert res.status_code == 200
+    by_name = {item["fuente_nombre"]: item for item in res.json()}
+    assert by_name["Manual Persistente"]["archivo_disponible"] is True
+    assert by_name["Manual Perdido"]["archivo_disponible"] is False
+
+    dl = client.get("/api/v1/conocimiento/archivos/manual_ok.pdf", headers=headers)
+    assert dl.status_code == 200
+    assert dl.headers["content-type"].startswith("application/pdf")
+
+
+
 
 

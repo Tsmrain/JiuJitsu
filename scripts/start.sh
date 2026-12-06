@@ -20,8 +20,8 @@ command -v curl   >/dev/null || die "curl no está disponible"
 set -a
 source backend/.env
 set +a
-DATA_DIR="${CORPOCMENTE_DATA_DIR:-/tmp/corpocmente_data}"
-mkdir -p "$DATA_DIR/logs" "$DATA_DIR/uploads" "$DATA_DIR/frames"
+DATA_DIR="${CORPOCMENTE_DATA_DIR:-$ROOT/backend/storage}"
+mkdir -p "$DATA_DIR/logs" "$DATA_DIR/uploads" "$DATA_DIR/frames" "$DATA_DIR/manuales" "$DATA_DIR/reference_videos"
 green "  Precondiciones OK"
 
 blue "▸ Levantando Docker..."

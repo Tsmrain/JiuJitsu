@@ -12,7 +12,7 @@ if [ -f backend/.env ]; then
   source backend/.env
   set +a
 fi
-DATA_DIR="${CORPOCMENTE_DATA_DIR:-/tmp/corpocmente_data}"
+DATA_DIR="${CORPOCMENTE_DATA_DIR:-$ROOT/backend/storage}"
 
 if [ -f "$DATA_DIR/logs/backend.pid" ]; then
   PID=$(cat "$DATA_DIR/logs/backend.pid")

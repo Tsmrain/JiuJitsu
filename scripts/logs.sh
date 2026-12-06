@@ -8,7 +8,7 @@ if [ -f backend/.env ]; then
   source backend/.env
   set +a
 fi
-DATA_DIR="${CORPOCMENTE_DATA_DIR:-/tmp/corpocmente_data}"
+DATA_DIR="${CORPOCMENTE_DATA_DIR:-$ROOT/backend/storage}"
 mkdir -p "$DATA_DIR/logs"
 touch "$DATA_DIR/logs/backend.log" "$DATA_DIR/logs/frontend.log"
 echo "▸ Siguiendo logs (Ctrl+C para salir)"

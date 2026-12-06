@@ -10,14 +10,14 @@ load_dotenv(".env")
 
 def storage_root() -> Path:
     """
-    Directorio raíz canónico para almacenamiento de datos (data/).
+    Directorio raíz canónico y persistente para almacenamiento de datos (backend/storage/).
     Permite override mediante variable de entorno CORPOCMENTE_DATA_DIR.
     """
     env_dir = os.getenv("CORPOCMENTE_DATA_DIR")
     if env_dir:
         root = Path(env_dir).resolve()
     else:
-        root = Path("/tmp/corpocmente_data").resolve()
+        root = (Path(__file__).resolve().parents[1] / "storage").resolve()
     root.mkdir(parents=True, exist_ok=True)
     return root
 
